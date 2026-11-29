@@ -3,10 +3,10 @@
 set -x
 set -e
 
-# So we can validate ExecutionMode.WATCHER_KUBERNETES
+# So we can validate ExecutionMode.WATCHER_KUBERNETES (>= 10.8.0) and ExecutionMode.KUBERNETES_EXEC (>= 10.22.0)
 actual_version=$(python -c 'from importlib.metadata import version; print(version("apache-airflow"))' | cut -d. -f1)
 if [ "$actual_version" = "3" ] ; then
-    pip install "apache-airflow-providers-cncf-kubernetes==10.8.0" "protobuf==6.33.2"
+    pip install "apache-airflow-providers-cncf-kubernetes==10.22.0" "protobuf==6.33.2"
 
 fi
 

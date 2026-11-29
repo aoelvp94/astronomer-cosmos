@@ -1,3 +1,4 @@
+import importlib.util
 import os
 from pathlib import Path
 
@@ -14,7 +15,11 @@ from .dbt_oss_enabled import is_bigquery_test_adapter
 EXAMPLE_DAGS_DIR = Path(__file__).parent.parent / "dev/dags"
 AIRFLOW_IGNORE_FILE = EXAMPLE_DAGS_DIR / ".airflowignore"
 
-KUBERNETES_DAG_FILES = ["jaffle_shop_kubernetes.py", "jaffle_shop_watcher_kubernetes.py"]
+KUBERNETES_DAG_FILES = [
+    "jaffle_shop_kubernetes.py",
+    "jaffle_shop_watcher_kubernetes.py",
+    "jaffle_shop_kubernetes_exec.py",
+]
 
 
 @provide_session
@@ -65,5 +70,20 @@ def test_example_dag_watcher_kubernetes(session):
     db = test_utils.make_dag_bag(EXAMPLE_DAGS_DIR, include_examples=False)
     dag = db.get_dag("jaffle_shop_watcher_kubernetes")
     assert not db.import_errors
+    assert dag is not None
+    test_utils.run_dag(dag)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("airflow.providers.cncf.kubernetes.operators.pod_exec") is None,
+    reason="ExecutionMode.KUBERNETES_EXEC needs apache-airflow-providers-cncf-kubernetes 10.22.0 or above",
+)
+@pytest.mark.integration
+def test_example_dag_kubernetes_exec(session):
+    """Run every dbt node by exec in the long-lived Pod started by scripts/test/kubernetes-setup.sh."""
+    get_all_dag_files()
+    db = test_utils.make_dag_bag(EXAMPLE_DAGS_DIR, include_examples=False)
+    assert not db.import_errors
+    dag = db.get_dag("jaffle_shop_kubernetes_exec")
     assert dag is not None
     test_utils.run_dag(dag)

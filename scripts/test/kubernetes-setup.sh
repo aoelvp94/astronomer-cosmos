@@ -31,6 +31,10 @@ docker build --progress=plain --no-cache -t dbt-watcher-failing-tests:1.0.0 -f D
 kind load docker-image dbt-jaffle-shop:1.0.0
 kind load docker-image dbt-watcher-failing-tests:1.0.0
 
+# Start the long-lived Pod that the ExecutionMode.KUBERNETES_EXEC test execs into (the script is in dev/ here)
+kubectl apply -f ../scripts/test/dbt-exec-pod.yaml
+kubectl wait --for=condition=Ready pod/dbt-jaffle-shop-exec -n default --timeout=300s
+
 # Retrieve the name of the PostgreSQL pod using the label selector 'app=postgres'
 # The output is filtered to get the first pod's name
 POD_NAME=$(kubectl get pods -n default -l app=postgres -o jsonpath='{.items[0].metadata.name}')

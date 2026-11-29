@@ -1,0 +1,36 @@
+# A long-lived dbt Pod for the ExecutionMode.KUBERNETES_EXEC integration test. Cosmos only execs into it: the test
+# never creates, restarts or deletes it, as in a deployment where another team owns the Pod.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dbt-jaffle-shop-exec
+  namespace: default
+  labels:
+    app: dbt-jaffle-shop-exec
+spec:
+  containers:
+    - name: dbt
+      image: dbt-jaffle-shop:1.0.0
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "infinity"]
+      env:
+        # Set explicitly, as the KubernetesPodOperator examples do: Kubernetes injects POSTGRES_PORT=tcp://<ip>:5432
+        # for the "postgres" Service, which would override the image's value and break the dbt profile.
+        - name: POSTGRES_PORT
+          value: "5432"
+        - name: POSTGRES_DB
+          value: postgres
+        - name: POSTGRES_SCHEMA
+          value: public
+        - name: POSTGRES_USER
+          value: postgres
+        - name: POSTGRES_HOST
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secrets
+              key: host
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secrets
+              key: password

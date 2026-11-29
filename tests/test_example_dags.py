@@ -20,7 +20,7 @@ from .dbt_oss_enabled import dag_files_to_ignore
 
 EXAMPLE_DAGS_DIR = Path(__file__).parent.parent / "dev/dags"
 AIRFLOW_IGNORE_FILE = EXAMPLE_DAGS_DIR / ".airflowignore"
-KUBERNETES_DAGS = ["jaffle_shop_kubernetes", "jaffle_shop_watcher_kubernetes"]
+KUBERNETES_DAGS = ["jaffle_shop_kubernetes", "jaffle_shop_watcher_kubernetes", "jaffle_shop_kubernetes_exec"]
 # DAGs whose source tables must be seeded first; run via the dedicated tests below.
 DAGS_WITH_SEED_DEPENDENCY = ["watcher_source_rendering_dag", "source_pruning_dag"]
 # DAGs whose source freshness check reads altered_jaffle_shop's raw_orders and can run before the DAG's own seed task.
@@ -29,6 +29,7 @@ IGNORED_DAG_FILES = [
     "performance_dag.py",
     "jaffle_shop_kubernetes.py",
     "jaffle_shop_watcher_kubernetes.py",
+    "jaffle_shop_kubernetes_exec.py",
     "example_databricks_metric_view.py",
     "example_snowflake_semantic_view.py",
 ]
