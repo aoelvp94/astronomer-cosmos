@@ -94,6 +94,9 @@ Hi maintainers — following up on #1513 and the closed attempt in #2390.
 
 **Known limits (aligned with GetYourGuide’s note here):** SQL warehouse only; one statement per request / no cross-request temp-view context, so many multi-statement incremental patterns won’t work.
 
-Happy to open an upstream PR once you’ve confirmed the operator choice and the limitation set. Branch: `cursor/databricks-airflow-async-a4ca` on https://github.com/aoelvp94/astronomer-cosmos
+Happy to open an upstream PR once you’ve confirmed the operator choice and the limitation set.
+
+- Branch: [`cursor/databricks-airflow-async-a4ca`](https://github.com/aoelvp94/astronomer-cosmos/tree/cursor/databricks-airflow-async-a4ca)
+- Compare vs fork main: https://github.com/aoelvp94/astronomer-cosmos/compare/main...cursor/databricks-airflow-async-a4ca
 
 ---
