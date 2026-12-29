@@ -64,6 +64,8 @@ dbt-athena = ["dbt-athena-community", "apache-airflow-providers-amazon>=8.0.0"]
 dbt-bigquery = ["dbt-bigquery"]
 dbt-clickhouse = ["dbt-clickhouse"]
 dbt-databricks = ["dbt-databricks"]
+# AIRFLOW_ASYNC for Databricks needs the Statement Execution operator (added in provider 7.3.0).
+databricks = ["apache-airflow-providers-databricks>=7.3.0"]
 dbt-duckdb = ["dbt-duckdb", "airflow-provider-duckdb>=0.2.0"]
 dbt-exasol = ["dbt-exasol"]
 dbt-loom = ["dbt-loom"]
@@ -94,6 +96,7 @@ all = [
     "astronomer-cosmos[openlineage]",
     "astronomer-cosmos[amazon]",
     "astronomer-cosmos[google]",
+    "astronomer-cosmos[databricks]",
     "astronomer-cosmos[microsoft]",
     "astronomer-cosmos[dbt-duckdb]"
 ]

@@ -3,7 +3,7 @@
 Apache Airflow® async execution mode
 =====================================
 
-This execution mode can reduce the runtime by 35% in comparison to Cosmos ``LOCAL`` execution mode, but is currently only available for BigQuery. While this mode was introduced in Cosmos 1.9, we strongly encourage users to use the latest version of Cosmos, which has significant performance improvements.
+This execution mode can reduce the runtime by 35% in comparison to Cosmos ``LOCAL`` execution mode. It is available for BigQuery and, as a prototype, for Databricks. While this mode was introduced in Cosmos 1.9, we strongly encourage users to use the latest version of Cosmos, which has significant performance improvements.
 
 The ``airflow_async`` execution mode is a way to run the dbt resources from your dbt project using the `Apache Airflow® <https://airflow.apache.org/>`_
 `Deferrable operators <https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/deferring.html>`__.
@@ -12,9 +12,12 @@ leveraging Airflow's deferrable operators. With deferrable operators, you can po
 because more dbt nodes run in parallel, since they won't be blocking Airflow's worker slots.
 
 In this mode, there is a ``SetupAsyncOperator`` that pre-generates the SQL files for the dbt project and uploads them to Airflow XCom or a remote location. Airflow only uses a remote location if you set ``AIRFLOW__COSMOS__REMOTE_TARGET_PATH`` and ``AIRFLOW__COSMOS__REMOTE_TARGET_PATH_CONN_ID``. This operator runs before the remaining pipeline.
-All the pipeline dbt model transformations run using ``DbtRunAirflowAsyncOperator`` instead of running the ``dbt run`` command for each model. They download the SQL files from the Airflow XCom or remote location, and then execute them directly using the Airflow ``BigQueryInsertJobOperator``.
+All the pipeline dbt model transformations run using ``DbtRunAirflowAsyncOperator`` instead of running the ``dbt run`` command for each model. They download the SQL files from the Airflow XCom or remote location, and then execute them directly using the Airflow provider operator for the target:
 
-You can also use other existing ``BigQueryInsertJobOperator`` features, such as the UI controls to link to the job in the BigQuery UI.
+- BigQuery: ``BigQueryInsertJobOperator``
+- Databricks: ``DatabricksSQLStatementsOperator`` (Statement Execution API, ``/api/2.0/sql/statements/``), which requires ``apache-airflow-providers-databricks>=7.3.0``
+
+You can also use other existing provider-operator features, such as the BigQuery UI job links when targeting BigQuery.
 
 Advantages of Airflow Async Mode
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -85,11 +88,17 @@ Edit your Dockerfile to ensure all necessary requirements are included.
 3. Add astronomer-cosmos dependency
 +++++++++++++++++++++++++++++++++++
 
-In your ``requirements.txt``, add:
+In your ``requirements.txt``, add the extras for your target. For BigQuery:
 
 .. code-block:: bash
 
     astronomer-cosmos[dbt-bigquery, google]>=1.9
+
+For Databricks (prototype):
+
+.. code-block:: bash
+
+    astronomer-cosmos[dbt-databricks, databricks]>=1.9
 
 
 4. Create Airflow DAG
@@ -97,7 +106,7 @@ In your ``requirements.txt``, add:
 
 1. Create a new DAG file: ``dags/cosmos_async_dag.py``
 
-- Update the ``dataset`` and ``project``
+**BigQuery** — update the ``dataset`` and ``project``:
 
 .. code-block:: python
 
@@ -112,7 +121,6 @@ In your ``requirements.txt``, add:
         ProfileConfig,
         ProjectConfig,
     )
-    from cosmos.constants import TestBehavior
     from cosmos.profiles import GoogleCloudServiceAccountDictProfileMapping
 
     DEFAULT_DBT_ROOT_PATH = Path(__file__).resolve().parent / "dbt"
@@ -147,6 +155,54 @@ In your ``requirements.txt``, add:
             "install_deps": True,
             "full_refresh": True,
             "virtualenv_dir": "dbt_venv",
+        },
+    )
+
+**Databricks (prototype)** — the Airflow Databricks connection must point at a SQL warehouse
+(``extra.http_path`` like ``/sql/1.0/warehouses/<warehouse_id>``), or pass ``warehouse_id`` explicitly:
+
+.. code-block:: python
+
+    import os
+    from datetime import datetime
+    from pathlib import Path
+
+    from cosmos import DbtDag, ExecutionConfig, ExecutionMode, ProfileConfig, ProjectConfig
+    from cosmos.profiles import DatabricksTokenProfileMapping
+
+    DEFAULT_DBT_ROOT_PATH = Path(__file__).resolve().parent / "dbt"
+    DBT_ROOT_PATH = Path(os.getenv("DBT_ROOT_PATH", DEFAULT_DBT_ROOT_PATH))
+    DBT_ADAPTER_VERSION = os.getenv("DBT_ADAPTER_VERSION", "1.9")
+
+    cosmos_async_databricks_dag = DbtDag(
+        project_config=ProjectConfig(DBT_ROOT_PATH / "jaffle_shop"),
+        profile_config=ProfileConfig(
+            profile_name="default",
+            target_name="dev",
+            profile_mapping=DatabricksTokenProfileMapping(
+                conn_id="databricks_default",
+                profile_args={
+                    "catalog": "main",
+                    "schema": "cosmos_async_demo",
+                    # Optional if the Airflow connection already has http_path=/sql/1.0/warehouses/<id>
+                    # "http_path": "/sql/1.0/warehouses/<warehouse_id>",
+                },
+            ),
+        ),
+        execution_config=ExecutionConfig(
+            execution_mode=ExecutionMode.AIRFLOW_ASYNC,
+            async_py_requirements=[f"dbt-databricks=={DBT_ADAPTER_VERSION}"],
+        ),
+        schedule=None,
+        start_date=datetime(2025, 1, 1),
+        catchup=False,
+        dag_id="cosmos_async_databricks_dag",
+        operator_args={
+            "install_deps": True,
+            "full_refresh": True,
+            "virtualenv_dir": "dbt_venv",
+            # Optional override when http_path is not a SQL warehouse path:
+            # "warehouse_id": "<warehouse_id>",
         },
     )
 
@@ -233,22 +289,26 @@ Limitations
 
 1. **Limited to dbt models**: Only dbt resource type models are run asynchronously using Airflow deferrable operators. Other resource types are executed synchronously, similar to the local execution mode.
 
-2. **BigQuery support only**: This mode only supports BigQuery as the target database. If a different target is specified, Cosmos will throw an error indicating the target database is unsupported in this mode. Adding support for other adapters is on the roadmap.
+2. **BigQuery and Databricks targets**: This mode currently supports BigQuery and Databricks as the target databases. If a different target is specified, Cosmos will throw an error indicating the target database is unsupported in this mode. Adding support for other adapters is on the roadmap. Databricks support uses ``DatabricksSQLStatementsOperator`` and is still a prototype pending live warehouse validation (see `#1513 <https://github.com/astronomer/astronomer-cosmos/issues/1513>`_).
 
 3. **ProfileMapping parameter required**: You need to specify the ``ProfileMapping`` parameter in the ``ProfileConfig`` for your DAG. Refer to the example DAG below for details on setting this parameter.
 
-4. **Location parameter required**: You must specify the location of the BigQuery dataset in the ``operator_args`` of the ``DbtDag`` or ``DbtTaskGroup``. The example DAG below provides guidance on this.
+4. **Location parameter required (BigQuery)**: When using BigQuery, you must specify the location of the BigQuery dataset in the ``operator_args`` of the ``DbtDag`` or ``DbtTaskGroup``. The example DAG below provides guidance on this.
 
-5. **async_py_requirements parameter required**: If you're using the default approach of having a setup task, you must specify the necessary dbt adapter Python requirements based on your profile type for the async execution mode in the ``ExecutionConfig`` of your ``DbtDag`` or ``DbtTaskGroup``. The example DAG below provides guidance on this.
+5. **SQL warehouse required (Databricks)**: Databricks async execution submits SQL through the Statement Execution API, which only runs on a SQL warehouse. Provide ``warehouse_id`` via ``operator_args``, ``profile_args``, or an Airflow connection ``extra.http_path`` of the form ``/sql/1.0/warehouses/<warehouse_id>``. Interactive cluster ``http_path`` values are not supported for this mode.
 
-6. **Creation of new isolated virtual environment for each task run**: By default, the ``SetupAsyncOperator`` creates and executes within a new isolated virtual environment for each task run, which can cause performance issues. To reuse an existing virtual environment, use the ``virtualenv_dir`` parameter within the ``operator_args`` of the ``DbtDag``. We have observed that for ``dbt-bigquery``, the ``SetupAsyncOperator`` executes approximately 30% faster when reusing an existing virtual environment, particularly for transformations that take around 10 minutes to complete.
+6. **Single-statement SQL (Databricks)**: The Statement Execution API accepts one statement per request and does not preserve session context across requests. Compiled SQL that needs multiple statements with shared temp views (common for some incremental strategies) is not supported. Prefer table/view materializations that compile to a single statement, or use ``ExecutionMode.LOCAL`` / ``WATCHER`` for multi-statement models.
 
-7. **Performance degradation when uploading to remote object location**: Even though it is possible to upload the SQL files to a remote object location by setting environment variables, it is slow. We observed that this introduces a significant overhead in the execution time (500s for 129 models).
+7. **async_py_requirements parameter required**: If you're using the default approach of having a setup task, you must specify the necessary dbt adapter Python requirements based on your profile type for the async execution mode in the ``ExecutionConfig`` of your ``DbtDag`` or ``DbtTaskGroup``. The example DAG below provides guidance on this.
 
-8. **TeardownAsyncOperator limitation**: When using a remote object location, in addition to the ``SetupAsyncOperator``, a ``TeardownAsyncOperator`` is also added to the DAG. This task will delete the SQL files from the remote location by the end of the DAG Run. This is can lead to a limitation from a retry perspective, as described in the issue `#2066 <https://github.com/astronomer/astronomer-cosmos/issues/2066>`_. This can be avoided by setting the ``enable_teardown_async_task`` configuration to ``False``, as described in the :ref:`enable_teardown_async_task` section.
+8. **Creation of new isolated virtual environment for each task run**: By default, the ``SetupAsyncOperator`` creates and executes within a new isolated virtual environment for each task run, which can cause performance issues. To reuse an existing virtual environment, use the ``virtualenv_dir`` parameter within the ``operator_args`` of the ``DbtDag``. We have observed that for ``dbt-bigquery``, the ``SetupAsyncOperator`` executes approximately 30% faster when reusing an existing virtual environment, particularly for transformations that take around 10 minutes to complete.
 
-9. **Incremental models not supported**: Incremental models using the ``merge`` or ``insert_overwrite`` strategy are not supported. Use ``ExecutionMode.LOCAL`` for incremental models.
+9. **Performance degradation when uploading to remote object location**: Even though it is possible to upload the SQL files to a remote object location by setting environment variables, it is slow. We observed that this introduces a significant overhead in the execution time (500s for 129 models).
 
-10. **Project directory name must match the dbt project name**: The model tasks look for the SQL compiled by the ``SetupAsyncOperator`` under the name of the dbt project directory, while dbt writes it under the ``name`` in ``dbt_project.yml``. When the two differ, the model tasks fail to find the SQL, as described in the issue `#3218 <https://github.com/astronomer/astronomer-cosmos/issues/3218>`_. Until this is fixed, name the dbt project directory after the ``name`` in ``dbt_project.yml``.
+10. **TeardownAsyncOperator limitation**: When using a remote object location, in addition to the ``SetupAsyncOperator``, a ``TeardownAsyncOperator`` is also added to the DAG. This task will delete the SQL files from the remote location by the end of the DAG Run. This is can lead to a limitation from a retry perspective, as described in the issue `#2066 <https://github.com/astronomer/astronomer-cosmos/issues/2066>`_. This can be avoided by setting the ``enable_teardown_async_task`` configuration to ``False``, as described in the :ref:`enable_teardown_async_task` section.
+
+11. **Incremental models not supported**: Incremental models using the ``merge`` or ``insert_overwrite`` strategy are not supported on BigQuery. On Databricks, multi-statement incremental strategies are also unsupported (see single-statement limitation above). Use ``ExecutionMode.LOCAL`` for incremental models.
+
+12. **Project directory name must match the dbt project name**: The model tasks look for the SQL compiled by the ``SetupAsyncOperator`` under the name of the dbt project directory, while dbt writes it under the ``name`` in ``dbt_project.yml``. When the two differ, the model tasks fail to find the SQL, as described in the issue `#3218 <https://github.com/astronomer/astronomer-cosmos/issues/3218>`_. Until this is fixed, name the dbt project directory after the ``name`` in ``dbt_project.yml``.
 
 For a comparison between different Cosmos execution modes, please, check the :ref:`execution-modes-comparison` section.
