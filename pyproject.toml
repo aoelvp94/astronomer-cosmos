@@ -75,7 +75,7 @@ dbt-postgres = ["dbt-postgres"]
 dbt-redshift = ["dbt-redshift"]
 dbt-snowflake = ["dbt-snowflake"]
 # Snowflake SQL API / deferrable async execution (AIRFLOW_ASYNC).
-snowflake = ["apache-airflow-providers-snowflake>=5.3.0"]
+snowflake = ["apache-airflow-providers-snowflake>=5.3.0", "aiohttp"]
 dbt-starrocks = ["dbt-starrocks"]
 dbt-spark = ["dbt-spark"]
 dbt-sqlserver = ["dbt-sqlserver"]
