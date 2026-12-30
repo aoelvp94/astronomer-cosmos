@@ -45,8 +45,16 @@ DEFAULT_PRODUCER_ASYNC_TASK_ID = "dbt_setup_async"
 _SQL_STATEMENT_SPLIT = re.compile(r";\s*")
 
 
-def _mock_snowflake_adapter() -> None:
-    """Mock the dbt-snowflake adapter so setup async can compile SQL without executing it."""
+def _mock_snowflake_adapter() -> None:  # noqa: C901
+    """Mock the dbt-snowflake adapter so setup async compiles SQL without running model writes.
+
+    Read-only metadata statements (SHOW, DESCRIBE, SELECT, EXPLAIN, and session USE / ALTER SESSION)
+    are passed through to Snowflake, so dbt sees the relations that already exist and compiles an
+    incremental model as incremental (MERGE, ...) on reruns. Every other statement, including the
+    model DDL/DML, is not sent to Snowflake and gets an empty response.
+    """
+    import re
+
     import agate
     from dbt.adapters.snowflake.connections import SnowflakeConnectionManager
 
@@ -60,59 +68,119 @@ def _mock_snowflake_adapter() -> None:
     except (ModuleNotFoundError, ImportError):  # pragma: no cover
         from dbt.clients.agate_helper import empty_table
 
-    # dbt-snowflake's list_relations_without_caching selects named columns from the
-    # SHOW OBJECTS / SHOW USER FUNCTIONS results, so an empty table without columns
-    # raises "ValueError: tuple.index(x): x not in tuple". Return empty tables that
-    # still carry the columns those listings read.
-    show_objects_columns = [
-        "created_on",
-        "name",
-        "database_name",
-        "schema_name",
-        "kind",
-        "comment",
-        "cluster_by",
-        "rows",
-        "bytes",
-        "owner",
-        "retention_time",
-        "owner_role_type",
-        "is_hybrid",
-        "is_dynamic",
-        "is_iceberg",
-        "is_interactive",
-    ]
-    show_functions_columns = [
-        "created_on",
-        "name",
-        "is_builtin",
-        "is_aggregate",
-        "is_ansi",
-        "min_num_arguments",
-        "max_num_arguments",
-        "arguments",
-        "description",
-        "catalog_name",
-        "is_table_function",
-        "valid_for_clustering",
-        "is_secure",
-        "schema_name",
-    ]
+    original_execute = SnowflakeConnectionManager.execute
+    read_only_starts = ("show", "describe", "desc", "select", "explain", "list", "ls")
+    session_starts = ("use", "alter session")
+    write_keywords = re.compile(
+        r"\b(insert|update|delete|merge|create|drop|alter|truncate|copy|put|remove|undrop|grant|revoke|call|execute|begin|commit|rollback)\b"
+    )
+
+    def strip_comments(sql: str) -> str:
+        sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
+        sql = re.sub(r"--[^\n]*", " ", sql)
+        return " ".join(sql.lower().split())
+
+    def is_read_only(sql: str) -> bool:
+        statement = strip_comments(sql).lstrip("( ")
+        if not statement:
+            return False
+        if statement.startswith(session_starts):
+            return True
+        if statement.startswith("with"):
+            # A CTE can precede INSERT / MERGE / UPDATE / DELETE; only a plain SELECT is read-only.
+            return write_keywords.search(statement) is None
+        return statement.startswith(read_only_starts)
 
     def execute(  # type: ignore[no-untyped-def]
         self, sql, auto_begin=False, fetch=None, limit: int | None = None
     ) -> tuple[AdapterResponse, agate.Table]:
+        if is_read_only(str(sql)):
+            return original_execute(self, sql, auto_begin=auto_begin, fetch=fetch, limit=limit)
         # dbt-snowflake has no SnowflakeAdapterResponse; AdapterResponse is the shared type.
-        statement = " ".join(str(sql).lower().split())
-        if statement.startswith("show objects in"):
-            table = agate.Table([], column_names=show_objects_columns)
-        elif statement.startswith("show user functions in"):
-            table = agate.Table([], column_names=show_functions_columns)
-        else:
-            table = empty_table()
-        return AdapterResponse("mock_snowflake_adapter_response"), table
+        return AdapterResponse("mock_snowflake_adapter_response"), empty_table()
 
     SnowflakeConnectionManager.execute = execute
+
+    import atexit
+    import inspect
+    import threading
+    from pathlib import Path
+
+    from dbt.adapters.snowflake.connections import SnowflakeConnectionManager
+    from dbt.contracts.graph.nodes import ParsedNode
+
+    lock = threading.Lock()
+    writes_by_model: dict[str, list[str]] = {}
+    run_path_by_model: dict[str, str] = {}
+    execute_with_reads = SnowflakeConnectionManager.execute
+    original_write_node = ParsedNode.write_node
+
+    def model_unique_id() -> str | None:
+        for frame_info in inspect.stack()[1:40]:
+            context = frame_info.frame.f_locals.get("context")
+            try:
+                if context is None or not hasattr(context, "get"):
+                    continue
+                node = context.get("model")
+                if node is None or not hasattr(node, "get"):
+                    continue
+                unique_id = node.get("unique_id")
+            except Exception:  # pragma: no cover
+                continue
+            if isinstance(unique_id, str) and unique_id.startswith("model."):
+                return unique_id
+        return None
+
+    def execute(self, sql, auto_begin=False, fetch=None, limit=None):  # type: ignore[no-untyped-def]
+        result = execute_with_reads(self, sql, auto_begin=auto_begin, fetch=fetch, limit=limit)
+        response = result[0] if isinstance(result, tuple) and result else None
+        mocked = getattr(response, "_message", None) == "mock_snowflake_adapter_response" or (
+            "mock_snowflake_adapter_response" in str(response)
+        )
+        if mocked:
+            unique_id = model_unique_id()
+            if unique_id is not None:
+                with lock:
+                    writes_by_model.setdefault(unique_id, []).append(str(sql))
+        return result
+
+    def write_node(self, project_root, compiled_path, compiled_code):  # type: ignore[no-untyped-def]
+        path = str(compiled_path)
+        if "/run/" in path or path.startswith("run/"):
+            unique_id = getattr(self, "unique_id", None)
+            if isinstance(unique_id, str) and unique_id.startswith("model."):
+                full_path = path if Path(path).is_absolute() else str(Path(project_root) / path)
+                with lock:
+                    run_path_by_model[unique_id] = full_path
+        return original_write_node(self, project_root, compiled_path, compiled_code)
+
+    def flush() -> None:
+        with lock:
+            items = list(run_path_by_model.items())
+        for unique_id, path in items:
+            statements = writes_by_model.get(unique_id, [])
+            stored = Path(path).read_text(encoding="utf-8") if Path(path).exists() else ""
+            if "__dbt_tmp" in stored.lower() and not any(
+                "__dbt_tmp" in statement.lower() and "create" in statement.lower() for statement in statements
+            ):
+                # Fail loudly instead of shipping a MERGE against a temporary relation that is never created.
+                raise RuntimeError(
+                    f"Cosmos setup async could not capture the full SQL for {unique_id}: the stored statement "
+                    "references a __dbt_tmp relation, but the statement that creates it was not recorded."
+                )
+            if len(statements) <= 1:
+                continue
+            parts = []
+            for statement in statements:
+                statement = statement.strip()
+                if not statement.endswith(";"):
+                    statement += ";"
+                parts.append(statement)
+            Path(path).write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+
+    SnowflakeConnectionManager.execute = execute
+    ParsedNode.write_node = write_node
+    atexit.register(flush)
 
 
 def count_sql_statements(sql: str) -> int:
