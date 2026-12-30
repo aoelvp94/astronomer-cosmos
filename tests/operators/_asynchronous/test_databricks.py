@@ -619,3 +619,285 @@ def test_execute_complete_resolves_rendered_emit_datasets(
 def test_provider_stub_flag_is_boolean():
     """Sanity check so the stub path is exercised in CI without the real provider."""
     assert isinstance(_PROVIDER_INSTALLED, bool)
+
+
+# ---------------------------------------------------------------------------
+# Setup adapter mocking & incremental temp-relation inlining tests
+# ---------------------------------------------------------------------------
+
+
+def test_mock_databricks_adapter_forwards_reads_and_blocks_writes():
+    import types
+
+    calls = []
+
+    class FakeConnectionManager:
+        def execute(self, sql, auto_begin=False, fetch=None, limit=None):
+            calls.append(sql)
+            return ("real_response", "real_table")
+
+    class FakeAdapterResponse:
+        def __init__(self, msg):
+            self.msg = msg
+
+    fake_conn_mod = types.ModuleType("dbt.adapters.databricks.connections")
+    fake_conn_mod.DatabricksConnectionManager = FakeConnectionManager
+    fake_conn_mod.DatabricksAdapterResponse = FakeAdapterResponse
+
+    fake_agate = types.ModuleType("agate")
+    fake_agate_helper = types.ModuleType("dbt_common.clients.agate_helper")
+    fake_agate_helper.empty_table = lambda: "empty_table"
+
+    with patch.dict(
+        sys.modules,
+        {
+            "agate": fake_agate,
+            "dbt": types.ModuleType("dbt"),
+            "dbt.adapters": types.ModuleType("dbt.adapters"),
+            "dbt.adapters.databricks": types.ModuleType("dbt.adapters.databricks"),
+            "dbt.adapters.databricks.connections": fake_conn_mod,
+            "dbt_common": types.ModuleType("dbt_common"),
+            "dbt_common.clients": types.ModuleType("dbt_common.clients"),
+            "dbt_common.clients.agate_helper": fake_agate_helper,
+        },
+    ):
+        from cosmos.operators._asynchronous.databricks import _mock_databricks_adapter
+
+        # Calling twice must stay idempotent and preserve the real execute reference.
+        _mock_databricks_adapter()
+        _mock_databricks_adapter()
+
+        mgr = FakeConnectionManager()
+
+        read_queries = [
+            "/* dbt comment */ SELECT table_name FROM system.information_schema.tables",
+            "-- leading comment\nSHOW TABLES IN workspace.cosmos_async_test",
+            "DESCRIBE TABLE EXTENDED workspace.cosmos_async_test.orders_incremental AS JSON",
+            "DESC workspace.cosmos_async_test.orders_incremental",
+            "EXPLAIN SELECT 1",
+            "USE CATALOG workspace",
+            "CREATE OR REPLACE TEMPORARY VIEW `orders_incremental__dbt_tmp` AS SELECT 1",
+            "create temp view `m__dbt_tmp` as select 1",
+        ]
+        for q in read_queries:
+            resp, tbl = mgr.execute(q, fetch=True)
+            assert resp == "real_response"
+            assert tbl == "real_table"
+
+        assert len(calls) == len(read_queries)
+
+        write_queries = [
+            "/* dbt */ create or replace table `workspace`.`s`.`t` using delta as select 1",
+            "create or replace view `workspace`.`s`.`v` as select 1",
+            "merge into `workspace`.`s`.`t` as d using `t__dbt_tmp` as s on d.id = s.id when matched then update set *",
+            "insert into `workspace`.`s`.`t` select 1",
+            "delete from `workspace`.`s`.`t` where id = 1",
+            "drop table if exists `workspace`.`s`.`t`",
+            "alter table `workspace`.`s`.`t` cluster by none",
+            "create schema if not exists `workspace`.`s`",
+            "with cte as (select 1) insert into t select * from cte",
+            "",
+        ]
+        for q in write_queries:
+            resp, tbl = mgr.execute(q, fetch=False)
+            assert isinstance(resp, FakeAdapterResponse)
+            assert tbl == "empty_table"
+
+        # None of the write queries reached the original execute
+        assert len(calls) == len(read_queries)
+
+
+def test_inline_temp_relations_merge_strategy():
+    from cosmos.operators._asynchronous.databricks import _inline_temp_relations_in_run_sql
+
+    run_sql = """-- back compat for old kwarg name
+    merge into `workspace`.`cosmos_async_test`.`orders_incremental` as DBT_INTERNAL_DEST
+    using `orders_incremental__dbt_tmp` as DBT_INTERNAL_SOURCE
+    on DBT_INTERNAL_SOURCE.`order_id` <=> DBT_INTERNAL_DEST.`order_id`
+    when matched then update set *
+    when not matched then insert *"""
+
+    compiled_sql = """
+    with src as (select order_id, status from `workspace`.`cosmos_async_test`.`stg_orders`)
+    select * from src where status rlike '\\w+';
+    """
+
+    rewritten = _inline_temp_relations_in_run_sql(run_sql, compiled_sql, model_label="jaffle_dbx/models/orders_incremental.sql")
+    assert "__dbt_tmp" not in rewritten
+    assert "using (" in rewritten.lower()
+    assert "as DBT_INTERNAL_SOURCE" in rewritten
+    assert "rlike '\\w+'" in rewritten
+    assert not rewritten.rstrip().endswith(";")
+
+
+@pytest.mark.parametrize(
+    "run_sql,expected_fragment",
+    [
+        (
+            "insert overwrite table `w`.`s`.`t` by name select * from `t__dbt_tmp`",
+            "from (\nselect 1 as id\n)",
+        ),
+        (
+            "INSERT INTO `w`.`s`.`t` BY NAME REPLACE WHERE dt >= '2026-01-01' TABLE `t__dbt_tmp`",
+            "SELECT * FROM (\nselect 1 as id\n)",
+        ),
+        (
+            "insert into table `w`.`s`.`t` as target replace on (target.`id` <=> temp.`id`) (select `id` from `t__dbt_tmp`) as temp",
+            "from (\nselect 1 as id\n)) as temp",
+        ),
+    ],
+)
+def test_inline_temp_relations_other_single_statement_strategies(run_sql, expected_fragment):
+    from cosmos.operators._asynchronous.databricks import _inline_temp_relations_in_run_sql
+
+    rewritten = _inline_temp_relations_in_run_sql(run_sql, "select 1 as id;", model_label="m.sql")
+    assert "__dbt_tmp" not in rewritten
+    assert expected_fragment in rewritten
+
+
+def test_inline_temp_relations_leaves_non_incremental_sql_unchanged():
+    from cosmos.operators._asynchronous.databricks import _inline_temp_relations_in_run_sql
+
+    run_sql = "create or replace table `w`.`s`.`customers` using delta as select 1"
+    assert _inline_temp_relations_in_run_sql(run_sql, "select 1") == run_sql
+
+
+def test_inline_temp_relations_fails_loudly_when_compiled_sql_missing():
+    from cosmos.operators._asynchronous.databricks import _inline_temp_relations_in_run_sql
+
+    run_sql = "merge into `w`.`s`.`t` as d using `t__dbt_tmp` as s on d.id = s.id when matched then update set *"
+    with pytest.raises(CosmosValueError, match="compiled model SQL is missing"):
+        _inline_temp_relations_in_run_sql(run_sql, None, model_label="jaffle/models/t.sql")
+
+
+def test_inline_temp_relations_fails_loudly_on_unhandled_temp_reference():
+    from cosmos.operators._asynchronous.databricks import _inline_temp_relations_in_run_sql
+
+    run_sql = "drop view if exists `t__dbt_tmp`"
+    with pytest.raises(CosmosValueError, match="Unsupported temporary relation reference"):
+        _inline_temp_relations_in_run_sql(run_sql, "select 1", model_label="jaffle/models/t.sql")
+
+
+def test_prepare_async_run_sql_rewrites_merge_in_place(tmp_path):
+    import json
+
+    from cosmos.operators._asynchronous.databricks import _prepare_async_run_sql
+
+    run_file = tmp_path / "target" / "run" / "proj" / "models" / "orders.sql"
+    compiled_file = tmp_path / "target" / "compiled" / "proj" / "models" / "orders.sql"
+    run_file.parent.mkdir(parents=True)
+    compiled_file.parent.mkdir(parents=True)
+
+    run_file.write_text(
+        "merge into `w`.`s`.`orders` as DBT_INTERNAL_DEST using `orders__dbt_tmp` as DBT_INTERNAL_SOURCE on DBT_INTERNAL_SOURCE.`id` <=> DBT_INTERNAL_DEST.`id` when matched then update set *",
+        encoding="utf-8",
+    )
+    compiled_file.write_text("select id from `w`.`s`.`stg_orders`", encoding="utf-8")
+    (tmp_path / "target" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "nodes": {
+                    "model.proj.orders": {
+                        "resource_type": "model",
+                        "package_name": "proj",
+                        "original_file_path": "models/orders.sql",
+                        "config": {"materialized": "incremental", "incremental_strategy": "merge"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _prepare_async_run_sql(tmp_path)
+    updated = run_file.read_text(encoding="utf-8")
+    assert "__dbt_tmp" not in updated
+    assert "select id from `w`.`s`.`stg_orders`" in updated
+
+
+def test_prepare_async_run_sql_fails_loudly_on_legacy_delete_insert(tmp_path):
+    import json
+
+    from cosmos.operators._asynchronous.databricks import _prepare_async_run_sql
+
+    run_file = tmp_path / "target" / "run" / "proj" / "models" / "orders.sql"
+    compiled_file = tmp_path / "target" / "compiled" / "proj" / "models" / "orders.sql"
+    run_file.parent.mkdir(parents=True)
+    compiled_file.parent.mkdir(parents=True)
+
+    run_file.write_text("insert into `w`.`s`.`orders` by name select id from `orders__dbt_tmp`", encoding="utf-8")
+    compiled_file.write_text("select id from `w`.`s`.`stg_orders`", encoding="utf-8")
+    (tmp_path / "target" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "nodes": {
+                    "model.proj.orders": {
+                        "resource_type": "model",
+                        "package_name": "proj",
+                        "original_file_path": "models/orders.sql",
+                        "config": {"materialized": "incremental", "incremental_strategy": "delete+insert"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(CosmosValueError, match=r"delete\+insert"):
+        _prepare_async_run_sql(tmp_path)
+
+
+def test_prepare_async_run_sql_fails_loudly_on_materialization_v2(tmp_path):
+    import json
+
+    from cosmos.operators._asynchronous.databricks import _prepare_async_run_sql
+
+    run_file = tmp_path / "target" / "run" / "proj" / "models" / "orders.sql"
+    compiled_file = tmp_path / "target" / "compiled" / "proj" / "models" / "orders.sql"
+    run_file.parent.mkdir(parents=True)
+    compiled_file.parent.mkdir(parents=True)
+
+    run_file.write_text("merge into `w`.`s`.`orders` as d using `w`.`s`.`orders__dbt_tmp` as s on d.id = s.id when matched then update set *", encoding="utf-8")
+    compiled_file.write_text("select id from `w`.`s`.`stg_orders`", encoding="utf-8")
+    (tmp_path / "target" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "nodes": {
+                    "model.proj.orders": {
+                        "resource_type": "model",
+                        "package_name": "proj",
+                        "original_file_path": "models/orders.sql",
+                        "config": {
+                            "materialized": "incremental",
+                            "incremental_strategy": "merge",
+                            "use_materialization_v2": True,
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(CosmosValueError, match="use_materialization_v2"):
+        _prepare_async_run_sql(tmp_path)
+
+
+def test_handle_async_execution_calls_prepare_async_run_sql(tmp_path):
+    from cosmos.operators.local import DbtRunLocalOperator
+
+    op = DbtRunLocalOperator(
+        task_id="setup",
+        project_dir=str(tmp_path),
+        profile_config=MagicMock(),
+    )
+    with (
+        patch("cosmos.operators.local.settings.enable_setup_async_task", True),
+        patch("cosmos.operators.local.settings.upload_sql_to_xcom", True),
+        patch.object(op, "_upload_sql_files_xcom") as mock_upload,
+        patch("cosmos.operators._asynchronous.databricks._prepare_async_run_sql") as mock_prepare,
+    ):
+        op._handle_async_execution(str(tmp_path), MagicMock(), {"profile_type": "databricks"})
+
+    mock_prepare.assert_called_once_with(str(tmp_path))
+    mock_upload.assert_called_once()

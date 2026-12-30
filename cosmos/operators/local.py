@@ -722,6 +722,16 @@ class AbstractDbtLocalBase(AbstractDbtBase):
         return resolved
 
     def _handle_async_execution(self, tmp_project_dir: str, context: Context, async_context: dict[str, Any]) -> None:
+        profile_type = async_context.get("profile_type")
+        if profile_type:
+            module_path = f"cosmos.operators._asynchronous.{profile_type}"
+            try:
+                prepare_fn = load_method_from_module(module_path, "_prepare_async_run_sql")
+            except (AttributeError, ImportError, ModuleNotFoundError):
+                prepare_fn = None
+            if prepare_fn is not None:
+                prepare_fn(tmp_project_dir)
+
         if settings.enable_setup_async_task:
             if settings.upload_sql_to_xcom:
                 self._upload_sql_files_xcom(context, tmp_project_dir, "run")

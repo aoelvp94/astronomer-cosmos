@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
 import zlib
@@ -46,7 +47,16 @@ _WAREHOUSE_ID_FROM_HTTP_PATH = re.compile(r"/warehouses/([^/?#]+)")
 
 
 def _mock_databricks_adapter() -> None:
-    """Mock the dbt-databricks adapter so setup async can compile SQL without executing it."""
+    """Mock the dbt-databricks adapter so setup async can compile SQL without executing writes.
+
+    Read-only metadata queries (SELECT, SHOW, DESCRIBE/DESC, EXPLAIN, USE, VALUES) and
+    session-scoped temporary views (CREATE [OR REPLACE] TEMP[ORARY] VIEW) are forwarded to
+    Databricks so dbt can discover existing relations and compile incremental models accurately
+    (for example, MERGE instead of a full table rebuild). Persistent DDL/DML writes are
+    intercepted and return an empty mock response.
+    """
+    import re
+
     import agate
     from dbt.adapters.databricks.connections import DatabricksAdapterResponse, DatabricksConnectionManager
 
@@ -55,12 +65,159 @@ def _mock_databricks_adapter() -> None:
     except (ModuleNotFoundError, ImportError):  # pragma: no cover
         from dbt.clients.agate_helper import empty_table
 
+    _original_execute = getattr(
+        DatabricksConnectionManager,
+        "_cosmos_original_execute",
+        DatabricksConnectionManager.execute,
+    )
+    DatabricksConnectionManager._cosmos_original_execute = _original_execute  # type: ignore[attr-defined]
+
+    _leading_comments_re = re.compile(r"^(?:\s|--[^\n]*(?:\n|$)|/\*[\s\S]*?\*/)+", re.MULTILINE)
+    _read_only_prefix_re = re.compile(r"^(?:SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|USE|VALUES)\b", re.IGNORECASE)
+    _temp_view_re = re.compile(r"^CREATE\s+(?:OR\s+REPLACE\s+)?TEMP(?:ORARY)?\s+VIEW\b", re.IGNORECASE)
+
+    def _is_safe_setup_sql(sql: str) -> bool:
+        cleaned = _leading_comments_re.sub("", sql or "").strip()
+        if not cleaned:
+            return False
+        return bool(_read_only_prefix_re.match(cleaned) or _temp_view_re.match(cleaned))
+
     def execute(  # type: ignore[no-untyped-def]
         self, sql, auto_begin=False, fetch=None, limit: int | None = None
     ) -> tuple[DatabricksAdapterResponse, agate.Table]:
+        if _is_safe_setup_sql(sql):
+            return _original_execute(self, sql, auto_begin=auto_begin, fetch=fetch, limit=limit)
         return DatabricksAdapterResponse("mock_databricks_adapter_response"), empty_table()
 
     DatabricksConnectionManager.execute = execute
+
+
+_LEADING_SQL_COMMENTS_RE = re.compile(r"^(?:\s|--[^\n]*(?:\n|$)|/\*[\s\S]*?\*/)+", re.MULTILINE)
+_TEMP_RELATION_IDENT = (
+    r"(?:(?:\`[^\`]+\`|[A-Za-z_][A-Za-z0-9_]*)\.)*"
+    r"(?:\`[^\`]*__dbt_tmp[^\`]*\`|[A-Za-z_][A-Za-z0-9_]*__dbt_tmp[A-Za-z0-9_]*)"
+)
+_USING_TEMP_RE = re.compile(rf"(\bUSING)\s+{_TEMP_RELATION_IDENT}", re.IGNORECASE)
+_FROM_TEMP_RE = re.compile(rf"(\bFROM)\s+{_TEMP_RELATION_IDENT}", re.IGNORECASE)
+_TABLE_TEMP_RE = re.compile(rf"\bTABLE\s+{_TEMP_RELATION_IDENT}", re.IGNORECASE)
+_ANY_TEMP_REF_RE = re.compile(r"__dbt_tmp\b", re.IGNORECASE)
+
+
+def _strip_leading_sql_comments(sql: str) -> str:
+    return _LEADING_SQL_COMMENTS_RE.sub("", sql or "").strip()
+
+
+def _inline_temp_relations_in_run_sql(
+    run_sql: str,
+    compiled_sql: str | None,
+    *,
+    model_label: str = "",
+) -> str:
+    """Replace dbt-databricks session-scoped ``__dbt_tmp`` references with the compiled SELECT subquery.
+
+    Databricks Statement Execution API runs each SQL statement in its own stateless session, so a
+    temporary view created during setup does not exist when the async model task executes. Inlining
+    the compiled query turns ``merge``, ``insert_overwrite``, ``append``, ``replace_where``,
+    ``microbatch``, and DBR 17.1+ ``delete+insert`` (``replace on``) into a self-contained single
+    SQL statement. If a ``__dbt_tmp`` reference cannot be safely inlined, fail loudly rather than
+    silently running broken SQL or rebuilding the target table.
+    """
+    if not _ANY_TEMP_REF_RE.search(run_sql):
+        return run_sql
+
+    label = model_label or "<unknown model>"
+    if not compiled_sql or not compiled_sql.strip():
+        raise CosmosValueError(
+            f"Cannot inline temporary relation in Databricks async SQL for {label}: "
+            "compiled model SQL is missing or empty."
+        )
+
+    compiled_clean = compiled_sql.strip().rstrip(";").strip()
+    if not compiled_clean:
+        raise CosmosValueError(
+            f"Cannot inline temporary relation in Databricks async SQL for {label}: "
+            "compiled model SQL is empty."
+        )
+
+    rewritten = _USING_TEMP_RE.sub(lambda m: f"{m.group(1)} (\n{compiled_clean}\n)", run_sql)
+    rewritten = _FROM_TEMP_RE.sub(lambda m: f"{m.group(1)} (\n{compiled_clean}\n)", rewritten)
+
+    stripped_head = _strip_leading_sql_comments(rewritten)
+    if re.match(r"^INSERT\s+INTO\b", stripped_head, re.IGNORECASE):
+        rewritten = _TABLE_TEMP_RE.sub(lambda _m: f"SELECT * FROM (\n{compiled_clean}\n)", rewritten)
+
+    if _ANY_TEMP_REF_RE.search(rewritten):
+        raise CosmosValueError(
+            f"Unsupported temporary relation reference in Databricks async SQL for {label}. "
+            "Databricks Statement Execution API runs a single stateless statement per task and cannot "
+            "safely execute statements that depend on unresolved __dbt_tmp relations."
+        )
+    return rewritten
+
+
+def _load_manifest_models_by_rel_path(target_dir: Path) -> dict[str, dict[str, Any]]:
+    manifest_path = target_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    by_rel: dict[str, dict[str, Any]] = {}
+    for node in (manifest.get("nodes") or {}).values():
+        if node.get("resource_type") != "model":
+            continue
+        pkg = node.get("package_name") or ""
+        orig = (node.get("original_file_path") or "").lstrip("/")
+        if pkg and orig:
+            by_rel[f"{pkg}/{orig}"] = node
+    return by_rel
+
+
+def _prepare_async_run_sql(tmp_project_dir: str | Path) -> None:
+    """Validate and rewrite compiled Databricks ``target/run`` SQL files for stateless async execution."""
+    target_dir = Path(tmp_project_dir) / "target"
+    run_dir = target_dir / "run"
+    compiled_dir = target_dir / "compiled"
+    if not run_dir.is_dir():
+        return
+
+    manifest_models = _load_manifest_models_by_rel_path(target_dir)
+
+    for run_file in sorted(run_dir.rglob("*.sql")):
+        if not run_file.is_file():
+            continue
+        rel_path = run_file.relative_to(run_dir).as_posix()
+        run_sql = run_file.read_text(encoding="utf-8")
+        compiled_file = compiled_dir / rel_path
+        compiled_sql = compiled_file.read_text(encoding="utf-8") if compiled_file.is_file() else None
+
+        node = manifest_models.get(rel_path)
+        if node:
+            config = node.get("config") or {}
+            if config.get("materialized") == "incremental":
+                strategy = (config.get("incremental_strategy") or "merge").lower()
+                stripped = _strip_leading_sql_comments(run_sql)
+                if (
+                    strategy == "delete+insert"
+                    and re.match(r"^INSERT\s+INTO\b", stripped, re.IGNORECASE)
+                    and "replace on" not in stripped.lower()
+                ):
+                    raise CosmosValueError(
+                        f"Unsupported incremental_strategy='delete+insert' (legacy multi-statement DELETE + INSERT) "
+                        f"for Databricks AIRFLOW_ASYNC model {rel_path}. Only single-statement strategies "
+                        "(such as merge, append, insert_overwrite, replace_where, microbatch, or DBR 17.1+ "
+                        "delete+insert using REPLACE ON) can run safely via Databricks Statement Execution API."
+                    )
+                if config.get("use_materialization_v2") and _ANY_TEMP_REF_RE.search(run_sql):
+                    raise CosmosValueError(
+                        f"Unsupported use_materialization_v2=True for Databricks AIRFLOW_ASYNC incremental model "
+                        f"{rel_path}: v2 materialization requires a persistent intermediate table across statements."
+                    )
+
+        rewritten = _inline_temp_relations_in_run_sql(run_sql, compiled_sql, model_label=rel_path)
+        if rewritten != run_sql:
+            run_file.write_text(rewritten, encoding="utf-8")
 
 
 def _configure_databricks_async_op_args(async_op_obj: Any, **kwargs: Any) -> Any:
