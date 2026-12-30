@@ -60,11 +60,57 @@ def _mock_snowflake_adapter() -> None:
     except (ModuleNotFoundError, ImportError):  # pragma: no cover
         from dbt.clients.agate_helper import empty_table
 
+    # dbt-snowflake's list_relations_without_caching selects named columns from the
+    # SHOW OBJECTS / SHOW USER FUNCTIONS results, so an empty table without columns
+    # raises "ValueError: tuple.index(x): x not in tuple". Return empty tables that
+    # still carry the columns those listings read.
+    show_objects_columns = [
+        "created_on",
+        "name",
+        "database_name",
+        "schema_name",
+        "kind",
+        "comment",
+        "cluster_by",
+        "rows",
+        "bytes",
+        "owner",
+        "retention_time",
+        "owner_role_type",
+        "is_hybrid",
+        "is_dynamic",
+        "is_iceberg",
+        "is_interactive",
+    ]
+    show_functions_columns = [
+        "created_on",
+        "name",
+        "is_builtin",
+        "is_aggregate",
+        "is_ansi",
+        "min_num_arguments",
+        "max_num_arguments",
+        "arguments",
+        "description",
+        "catalog_name",
+        "is_table_function",
+        "valid_for_clustering",
+        "is_secure",
+        "schema_name",
+    ]
+
     def execute(  # type: ignore[no-untyped-def]
         self, sql, auto_begin=False, fetch=None, limit: int | None = None
     ) -> tuple[AdapterResponse, agate.Table]:
         # dbt-snowflake has no SnowflakeAdapterResponse; AdapterResponse is the shared type.
-        return AdapterResponse("mock_snowflake_adapter_response"), empty_table()
+        statement = " ".join(str(sql).lower().split())
+        if statement.startswith("show objects in"):
+            table = agate.Table([], column_names=show_objects_columns)
+        elif statement.startswith("show user functions in"):
+            table = agate.Table([], column_names=show_functions_columns)
+        else:
+            table = empty_table()
+        return AdapterResponse("mock_snowflake_adapter_response"), table
 
     SnowflakeConnectionManager.execute = execute
 
