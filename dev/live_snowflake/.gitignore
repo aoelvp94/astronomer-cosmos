@@ -1,0 +1,10 @@
+.airflow/
+.venv_dbt/
+dbt_project/target/
+dbt_project/dbt_packages/
+dbt_project/logs/
+*.pem
+*.p8
+*.key
+.env
+.env.*

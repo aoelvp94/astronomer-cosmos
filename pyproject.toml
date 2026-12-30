@@ -74,6 +74,8 @@ dbt-oracle = ["dbt-oracle"]
 dbt-postgres = ["dbt-postgres"]
 dbt-redshift = ["dbt-redshift"]
 dbt-snowflake = ["dbt-snowflake"]
+# Snowflake SQL API / deferrable async execution (AIRFLOW_ASYNC).
+snowflake = ["apache-airflow-providers-snowflake>=5.3.0"]
 dbt-starrocks = ["dbt-starrocks"]
 dbt-spark = ["dbt-spark"]
 dbt-sqlserver = ["dbt-sqlserver"]
@@ -95,6 +97,7 @@ all = [
     "astronomer-cosmos[amazon]",
     "astronomer-cosmos[google]",
     "astronomer-cosmos[microsoft]",
+    "astronomer-cosmos[snowflake]",
     "astronomer-cosmos[dbt-duckdb]"
 ]
 docs = [

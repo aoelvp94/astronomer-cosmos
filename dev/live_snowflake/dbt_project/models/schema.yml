@@ -1,0 +1,24 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: Staging view over seeded events
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
+  - name: events
+    description: Table materialization of events
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
+  - name: events_incremental
+    description: Incremental model for smoke-testing multi-statement compile paths
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
