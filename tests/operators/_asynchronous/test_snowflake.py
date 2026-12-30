@@ -578,3 +578,67 @@ def test_profile_mapping_missing_raises(profile_config_mock):
             profile_config=profile_config_mock,
             dbt_kwargs={"task_id": "test_task"},
         )
+
+
+def _install_snowflake_mock_and_record():
+    """Install the setup-async mock over a recording fake execute; return the recorded SQL list."""
+    from dbt.adapters.snowflake.connections import SnowflakeConnectionManager
+
+    from cosmos.operators._asynchronous.snowflake import _mock_snowflake_adapter
+
+    recorded: list[str] = []
+
+    def fake_execute(self, sql, auto_begin=False, fetch=None, limit=None):
+        recorded.append(str(sql))
+        return ("real_response", "real_table")
+
+    original = SnowflakeConnectionManager.execute
+    SnowflakeConnectionManager.execute = fake_execute
+    try:
+        _mock_snowflake_adapter()
+        patched = SnowflakeConnectionManager.execute
+    finally:
+        SnowflakeConnectionManager.execute = original
+    return patched, recorded
+
+
+READ_ONLY_STATEMENTS = [
+    "show objects in COSMOS_ASYNC_TEST.JAFFLE limit 10000",
+    "show user functions in COSMOS_ASYNC_TEST.JAFFLE",
+    "describe table COSMOS_ASYNC_TEST.JAFFLE.orders_incremental",
+    '/* {"app": "dbt"} */\ndescribe table x',
+    "-- comment\nselect 1",
+    "with c as (select 1 as a) select * from c",
+    "use warehouse COMPUTE_WH",
+    "alter session set query_tag = 'dbt'",
+]
+
+WRITE_STATEMENTS = [
+    "create or replace transient table x as select 1",
+    "create or replace temporary view x__dbt_tmp as (select 1)",
+    "merge into x using y on x.id = y.id when matched then update set id = y.id",
+    "insert into x select 1",
+    "drop view if exists x__dbt_tmp",
+    "delete from x",
+    "with c as (select 1 as a) insert into x select * from c",
+    "begin",
+    "commit",
+    "alter table x add column y int",
+]
+
+
+@pytest.mark.parametrize("sql", READ_ONLY_STATEMENTS)
+def test_setup_mock_passes_metadata_reads_through(sql):
+    patched, recorded = _install_snowflake_mock_and_record()
+    result = patched(object(), sql, fetch=True)
+    assert recorded == [sql]
+    assert result == ("real_response", "real_table")
+
+
+@pytest.mark.parametrize("sql", WRITE_STATEMENTS)
+def test_setup_mock_does_not_execute_writes(sql):
+    patched, recorded = _install_snowflake_mock_and_record()
+    response, table = patched(object(), sql)
+    assert recorded == []
+    assert response._message == "mock_snowflake_adapter_response" or "mock" in str(response)
+    assert len(table) == 0
