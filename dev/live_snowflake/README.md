@@ -9,7 +9,7 @@ real Snowflake account later. **Never commit credentials.**
 | --- | --- |
 | `SNOWFLAKE_ACCOUNT` | Account identifier |
 | `SNOWFLAKE_USER` | User |
-| `SNOWFLAKE_PASSWORD` | Password (dbt setup / ProfileMapping) |
+| `SNOWFLAKE_PRIVATE_KEY_FILE` | Path to an unencrypted PKCS8 private key (key-pair auth) |
 | `SNOWFLAKE_ROLE` | Role |
 | `SNOWFLAKE_WAREHOUSE` | Warehouse |
 | `SNOWFLAKE_DATABASE` | Database |
@@ -20,7 +20,7 @@ real Snowflake account later. **Never commit credentials.**
 ```bash
 export SNOWFLAKE_ACCOUNT=...
 export SNOWFLAKE_USER=...
-export SNOWFLAKE_PASSWORD=...
+export SNOWFLAKE_PRIVATE_KEY_FILE=/path/to/rsa_key.p8
 export SNOWFLAKE_ROLE=...
 export SNOWFLAKE_WAREHOUSE=...
 export SNOWFLAKE_DATABASE=...
@@ -35,6 +35,7 @@ env vars and runs `DbtDag(...).test()`.
 
 ## Auth caveat
 
-Password is enough for dbt setup/compile. `SnowflakeSqlApiOperator` needs
-key-pair JWT or OAuth for the deferrable SQL API execute path. Add a private
-key to the Airflow connection extras for a full live async run.
+The runner uses key-pair auth (`private_key_file` in the connection extras) for
+both dbt setup/compile and the deferrable SQL API execute path.
+`SnowflakeSqlApiOperator` needs key-pair JWT or OAuth and does not accept a
+password.

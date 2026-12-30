@@ -6,7 +6,7 @@ Reads ONLY these environment variables (never commit credentials):
 
   SNOWFLAKE_ACCOUNT
   SNOWFLAKE_USER
-  SNOWFLAKE_PASSWORD
+  SNOWFLAKE_PRIVATE_KEY_FILE  (path to an unencrypted PKCS8 PEM key; key-pair auth)
   SNOWFLAKE_ROLE
   SNOWFLAKE_WAREHOUSE
   SNOWFLAKE_DATABASE
@@ -16,7 +16,7 @@ Usage (from repo root, with Airflow 3 + Cosmos + providers installed):
 
   export SNOWFLAKE_ACCOUNT=...
   export SNOWFLAKE_USER=...
-  export SNOWFLAKE_PASSWORD=...
+  export SNOWFLAKE_PRIVATE_KEY_FILE=/path/to/rsa_key.p8
   export SNOWFLAKE_ROLE=...
   export SNOWFLAKE_WAREHOUSE=...
   export SNOWFLAKE_DATABASE=...
@@ -25,11 +25,10 @@ Usage (from repo root, with Airflow 3 + Cosmos + providers installed):
 
 Notes
 -----
-- Setup/compile uses dbt-snowflake via ProfileMapping (password OK).
-- Deferrable model tasks use SnowflakeSqlApiOperator, which needs key-pair JWT
-  or OAuth on the Airflow Snowflake connection for a full end-to-end SQL API
-  run. Password-only connections can still exercise DAG build + setup compile;
-  SQL API execute will fail until the connection also carries a private key.
+- Key-pair auth is used for both dbt setup/compile (via
+  SnowflakePrivateKeyFilePemProfileMapping) and the deferrable model tasks.
+  SnowflakeSqlApiOperator needs key-pair JWT or OAuth; it does not accept a
+  password.
 - Requires a running Airflow meta-DB / home suitable for ``dag.test()`` and a
   triggerer for deferrable completion in a full deployment. ``dag.test()``
   behaviour for deferrable operators depends on your Airflow version.
@@ -45,7 +44,7 @@ from pathlib import Path
 REQUIRED_ENV = (
     "SNOWFLAKE_ACCOUNT",
     "SNOWFLAKE_USER",
-    "SNOWFLAKE_PASSWORD",
+    "SNOWFLAKE_PRIVATE_KEY_FILE",
     "SNOWFLAKE_ROLE",
     "SNOWFLAKE_WAREHOUSE",
     "SNOWFLAKE_DATABASE",
@@ -87,13 +86,13 @@ def _ensure_airflow_connection(env: dict[str, str]) -> None:
             conn_id=CONN_ID,
             conn_type="snowflake",
             login=env["SNOWFLAKE_USER"],
-            password=env["SNOWFLAKE_PASSWORD"],
             schema=env["SNOWFLAKE_SCHEMA"],
             extra={
                 "account": env["SNOWFLAKE_ACCOUNT"],
                 "warehouse": env["SNOWFLAKE_WAREHOUSE"],
                 "database": env["SNOWFLAKE_DATABASE"],
                 "role": env["SNOWFLAKE_ROLE"],
+                "private_key_file": env["SNOWFLAKE_PRIVATE_KEY_FILE"],
             },
         )
         session.add(conn)
@@ -116,7 +115,7 @@ def main() -> int:
 
     from cosmos import DbtDag, ExecutionConfig, ExecutionMode, ProfileConfig, ProjectConfig, RenderConfig
     from cosmos.constants import TestBehavior
-    from cosmos.profiles import SnowflakeUserPasswordProfileMapping
+    from cosmos.profiles import SnowflakePrivateKeyFilePemProfileMapping
 
     project_dir = Path(__file__).resolve().parent / "dbt_project"
 
@@ -125,7 +124,7 @@ def main() -> int:
         profile_config=ProfileConfig(
             profile_name="live_snowflake",
             target_name="dev",
-            profile_mapping=SnowflakeUserPasswordProfileMapping(
+            profile_mapping=SnowflakePrivateKeyFilePemProfileMapping(
                 conn_id=CONN_ID,
                 profile_args={
                     "account": env["SNOWFLAKE_ACCOUNT"],
