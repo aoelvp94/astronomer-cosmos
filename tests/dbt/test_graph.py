@@ -4039,3 +4039,124 @@ def test_copy_or_create_symbolic_links_resolves_packages_path_with_env_vars(copy
     assert not (tmp_dir / "dbt_packages_RB").is_symlink()
     assert (tmp_dir / "dbt_packages_RB").is_dir() is copy_dbt_packages
     assert (tmp_dir / "models").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "selectors,expected",
+    [
+        (["state:modified+"], True),
+        (["+state:modified"], True),
+        (["2+state:modified+1"], True),
+        (["@state:modified"], True),
+        (["tag:nightly,state:modified+"], True),
+        (["result:error+"], True),
+        (["source_status:fresher+"], True),
+        (["model_state_foo"], False),
+        (["path:models/state"], False),
+        (["tag:state:foo"], False),
+        (["config.materialized:table"], False),
+        ([], False),
+    ],
+)
+def test_has_state_selector(selectors, expected):
+    from cosmos.dbt.graph import has_state_selector
+
+    assert has_state_selector(selectors) is expected
+
+
+def test_dbt_ls_args_and_cache_key_include_state_path(tmp_path):
+    state_dir = tmp_path / "prod_target"
+    state_dir.mkdir()
+    manifest_file = state_dir / "manifest.json"
+    manifest_file.write_text('{"metadata": {"version": 1}}')
+
+    project = ProjectConfig(dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop")
+    profile = ProfileConfig(
+        profile_name="default",
+        target_name="dev",
+        profile_mapping=PostgresUserPasswordProfileMapping(conn_id="airflow_db", profile_args={"schema": "public"}),
+    )
+
+    graph_without = DbtGraph(project=project, profile_config=profile, render_config=RenderConfig())
+    assert "--state" not in graph_without.dbt_ls_args
+    assert "--state-hash" not in graph_without.dbt_ls_cache_key_args
+
+    graph_v1 = DbtGraph(
+        project=project,
+        profile_config=profile,
+        render_config=RenderConfig(select=["state:modified+"], state_path=state_dir),
+    )
+    assert ["--state", str(state_dir.absolute())] == graph_v1.dbt_ls_args[-2:]
+    key_v1 = graph_v1.dbt_ls_cache_key_args
+    assert "--state-hash" in key_v1
+
+    graph_v1_again = DbtGraph(
+        project=project,
+        profile_config=profile,
+        render_config=RenderConfig(select=["state:modified+"], state_path=state_dir),
+    )
+    assert graph_v1_again.dbt_ls_cache_key_args == key_v1
+
+    manifest_file.write_text('{"metadata": {"version": 2}}')
+    graph_v2 = DbtGraph(
+        project=project,
+        profile_config=profile,
+        render_config=RenderConfig(select=["state:modified+"], state_path=state_dir),
+    )
+    assert graph_v2.dbt_ls_cache_key_args != key_v1
+
+
+def test_load_via_dbt_ls_without_cache_missing_state_dir(tmp_path):
+    missing_dir = tmp_path / "does_not_exist"
+    project = ProjectConfig(dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop")
+    profile = ProfileConfig(
+        profile_name="default",
+        target_name="dev",
+        profile_mapping=PostgresUserPasswordProfileMapping(conn_id="airflow_db", profile_args={"schema": "public"}),
+    )
+    graph = DbtGraph(
+        project=project,
+        profile_config=profile,
+        render_config=RenderConfig(
+            dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop",
+            dbt_executable_path=sys.executable,
+            select=["state:modified+"],
+            state_path=missing_dir,
+        ),
+    )
+    with pytest.raises(CosmosLoadDbtException, match="directory does not exist"):
+        graph.load_via_dbt_ls_without_cache()
+
+
+@pytest.mark.parametrize("load_mode", [LoadMode.DBT_MANIFEST, LoadMode.CUSTOM])
+@pytest.mark.parametrize(
+    "render_kwargs",
+    [
+        {"state_path": Path("/tmp/state")},
+        {"select": ["state:modified+"]},
+        {"select": ["+state:new"]},
+        {"select": ["result:error+"]},
+        {"select": ["source_status:fresher"]},
+        {"exclude": ["state:unmodified"]},
+    ],
+)
+def test_state_selection_rejected_in_manifest_and_custom_modes(load_mode, render_kwargs, tmp_path):
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text("{}")
+    project = ProjectConfig(
+        dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop",
+        manifest_path=manifest_file if load_mode == LoadMode.DBT_MANIFEST else None,
+    )
+    graph = DbtGraph(
+        project=project,
+        execution_config=ExecutionConfig(dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop"),
+        render_config=RenderConfig(
+            dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop",
+            load_method=load_mode,
+            **render_kwargs,
+        ),
+    )
+    from cosmos.exceptions import CosmosValueError
+
+    with pytest.raises(CosmosValueError, match=f"LoadMode.{load_mode.name}"):
+        graph.load(method=load_mode)

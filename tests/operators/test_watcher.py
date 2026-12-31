@@ -4958,3 +4958,36 @@ def test_consumer_logs_started_model_when_producer_is_killed(caplog):
 
     assert "[STARTED] Start: 09:26:17, Finish: N/A" in caplog.text
     assert "Search the log of task 'dbt_producer_watcher' for 'model.pkg.my_model'" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "initial_flags,expected_flags",
+    [
+        (["--resource-type", "model", "--state", "/tmp/state"], ["--state", "/tmp/state"]),
+        (["--resource-type", "model", "--state=/tmp/state"], ["--state=/tmp/state"]),
+    ],
+)
+def test_watcher_source_freshness_preserves_state_flag(initial_flags, expected_flags, tmp_path):
+    op = DbtProducerWatcherOperator(
+        task_id="dbt_producer_watcher",
+        project_dir=str(tmp_path),
+        profile_config=ProfileConfig(
+            profile_name="default",
+            target_name="dev",
+            profile_mapping=PostgresUserPasswordProfileMapping(conn_id="airflow_db", profile_args={"schema": "public"}),
+        ),
+        dbt_cmd_flags=initial_flags,
+    )
+    captured_flags = []
+
+    def fake_build_cmd(context, cmd_flags=None):
+        captured_flags.extend(op.dbt_cmd_flags)
+        return ["dbt", "source", "freshness", *op.dbt_cmd_flags], {}
+
+    op.build_cmd = fake_build_cmd
+    op.run_command = MagicMock()
+
+    op._run_source_freshness(context={})
+
+    assert captured_flags == expected_flags
+    assert op.dbt_cmd_flags == initial_flags

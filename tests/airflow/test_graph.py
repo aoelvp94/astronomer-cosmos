@@ -3868,3 +3868,164 @@ def test_build_airflow_graph_skips_folder_cycle_check_before_airflow_3_3_1(hiera
         _build_cross_folder_dag(nodes)
 
     folder_cycle_check.assert_not_called()
+
+
+def test_watcher_producer_forwards_state_path_without_duplication(tmp_path):
+    state_dir = tmp_path / "prod_target"
+    state_dir.mkdir()
+    producer_task = _build_watcher_graph_with_render_config(
+        RenderConfig(select=["state:modified+"], state_path=state_dir)
+    )
+    assert "--state" in producer_task.dbt_cmd_flags
+    idx = producer_task.dbt_cmd_flags.index("--state")
+    assert producer_task.dbt_cmd_flags[idx + 1] == str(state_dir.absolute())
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        {"dbt_cmd_flags": ["--state", "/custom/state"]},
+        {"dbt_cmd_flags": ["--state=/custom/state"]},
+        {"dbt_cmd_global_flags": ["--state", "/custom/state"]},
+    ],
+)
+def test_watcher_producer_does_not_duplicate_user_state_flag(tmp_path, extra_args):
+    state_dir = tmp_path / "prod_target"
+    state_dir.mkdir()
+    with DAG("test-state-no-dup", start_date=datetime(2022, 1, 1)) as dag:
+        task_args = {
+            "project_dir": SAMPLE_PROJ_PATH,
+            "conn_id": "fake_conn",
+            "profile_config": ProfileConfig(
+                profile_name="default",
+                target_name="default",
+                profile_mapping=PostgresUserPasswordProfileMapping(
+                    conn_id="fake_conn",
+                    profile_args={"schema": "public"},
+                ),
+            ),
+            **extra_args,
+        }
+    build_airflow_graph(
+        nodes=sample_nodes,
+        dag=dag,
+        execution_mode=ExecutionMode.WATCHER,
+        test_indirect_selection=TestIndirectSelection.EAGER,
+        task_args=task_args,
+        render_config=RenderConfig(select=["state:modified+"], state_path=state_dir),
+        dbt_project_name="astro_shop",
+    )
+    producer_task = next(task for task in dag.tasks if isinstance(task, DbtProducerWatcherOperator))
+    all_flags = [*(producer_task.dbt_cmd_flags or []), *(producer_task.dbt_cmd_global_flags or [])]
+    state_occurrences = [f for f in all_flags if f == "--state" or f.startswith("--state=")]
+    assert len(state_occurrences) == 1
+    assert str(state_dir.absolute()) not in all_flags
+
+
+def test_build_airflow_graph_watcher_with_empty_nodes_skips_producer(tmp_path):
+    state_dir = tmp_path / "prod_target"
+    state_dir.mkdir()
+    with DAG("test-empty-watcher", start_date=datetime(2022, 1, 1)) as dag:
+        task_args = {
+            "project_dir": SAMPLE_PROJ_PATH,
+            "conn_id": "fake_conn",
+            "profile_config": ProfileConfig(
+                profile_name="default",
+                target_name="default",
+                profile_mapping=PostgresUserPasswordProfileMapping(
+                    conn_id="fake_conn",
+                    profile_args={"schema": "public"},
+                ),
+            ),
+        }
+    tasks_map = build_airflow_graph(
+        nodes={},
+        dag=dag,
+        execution_mode=ExecutionMode.WATCHER,
+        test_indirect_selection=TestIndirectSelection.EAGER,
+        task_args=task_args,
+        render_config=RenderConfig(select=["state:modified+"], state_path=state_dir),
+        dbt_project_name="astro_shop",
+    )
+    assert tasks_map == {}
+    assert dag.tasks == []
+
+
+@pytest.mark.parametrize(
+    "defer_args,expect_state",
+    [
+        ({}, False),
+        ({"dbt_cmd_flags": ["--defer"]}, True),
+        ({"dbt_cmd_global_flags": ["--defer"]}, True),
+        ({"env": {"DBT_DEFER": "true"}}, True),
+    ],
+)
+def test_build_airflow_graph_forwards_state_to_local_tasks_only_when_defer_enabled(tmp_path, defer_args, expect_state):
+    state_dir = tmp_path / "prod_target"
+    state_dir.mkdir()
+    with DAG("test-defer-state", start_date=datetime(2022, 1, 1)) as dag:
+        task_args = {
+            "project_dir": SAMPLE_PROJ_PATH,
+            "conn_id": "fake_conn",
+            "profile_config": ProfileConfig(
+                profile_name="default",
+                target_name="default",
+                profile_mapping=PostgresUserPasswordProfileMapping(
+                    conn_id="fake_conn",
+                    profile_args={"schema": "public"},
+                ),
+            ),
+            **defer_args,
+        }
+    build_airflow_graph(
+        nodes=sample_nodes,
+        dag=dag,
+        execution_mode=ExecutionMode.LOCAL,
+        test_indirect_selection=TestIndirectSelection.EAGER,
+        task_args=task_args,
+        render_config=RenderConfig(test_behavior=TestBehavior.NONE, state_path=state_dir),
+        dbt_project_name="astro_shop",
+    )
+    model_tasks = [t for t in dag.tasks if t.task_id.endswith("_run")]
+    assert model_tasks
+    for task in model_tasks:
+        flags = task.dbt_cmd_flags or []
+        if expect_state:
+            assert "--state" in flags
+            assert flags[flags.index("--state") + 1] == str(state_dir.absolute())
+        else:
+            assert "--state" not in flags
+
+
+def test_after_all_test_task_receives_state_path(tmp_path):
+    state_dir = tmp_path / "prod_target"
+    state_dir.mkdir()
+    with DAG("test-after-all-state", start_date=datetime(2022, 1, 1)) as dag:
+        task_args = {
+            "project_dir": SAMPLE_PROJ_PATH,
+            "conn_id": "fake_conn",
+            "profile_config": ProfileConfig(
+                profile_name="default",
+                target_name="default",
+                profile_mapping=PostgresUserPasswordProfileMapping(
+                    conn_id="fake_conn",
+                    profile_args={"schema": "public"},
+                ),
+            ),
+        }
+    build_airflow_graph(
+        nodes=sample_nodes,
+        dag=dag,
+        execution_mode=ExecutionMode.LOCAL,
+        test_indirect_selection=TestIndirectSelection.EAGER,
+        task_args=task_args,
+        render_config=RenderConfig(
+            test_behavior=TestBehavior.AFTER_ALL,
+            select=["state:modified+"],
+            state_path=state_dir,
+        ),
+        dbt_project_name="astro_shop",
+    )
+    test_task = next(t for t in dag.tasks if t.task_id == "astro_shop_test")
+    assert "--state" in test_task.dbt_cmd_flags
+    assert test_task.dbt_cmd_flags[test_task.dbt_cmd_flags.index("--state") + 1] == str(state_dir.absolute())

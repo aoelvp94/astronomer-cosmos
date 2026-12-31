@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -46,7 +46,7 @@ from cosmos.constants import (
 )
 from cosmos.core.airflow import get_airflow_task as create_airflow_task
 from cosmos.core.graph.entities import Task as TaskMetadata
-from cosmos.dbt.graph import DbtNode
+from cosmos.dbt.graph import DbtNode, has_state_selector
 from cosmos.exceptions import CosmosValueError
 from cosmos.log import get_logger
 
@@ -134,6 +134,34 @@ def calculate_leaves(tasks_ids: list[str], nodes: dict[str, DbtNode]) -> list[st
     return leaves
 
 
+def _has_cli_flag(flags: Sequence[str] | None, flag_name: str) -> bool:
+    if not flags:
+        return False
+    prefix = f"{flag_name}="
+    return any(str(flag) == flag_name or str(flag).startswith(prefix) for flag in flags)
+
+
+def _add_state_flag_if_missing(task_args: dict[str, Any], state_path: str | Path | None) -> None:
+    if state_path is None:
+        return
+    existing_flags = task_args.get("dbt_cmd_flags") or []
+    global_flags = task_args.get("dbt_cmd_global_flags") or []
+    if _has_cli_flag(existing_flags, "--state") or _has_cli_flag(global_flags, "--state"):
+        return
+    task_args["dbt_cmd_flags"] = [*existing_flags, "--state", str(Path(state_path).absolute())]
+
+
+def _has_defer_enabled(task_args: dict[str, Any]) -> bool:
+    if _has_cli_flag(task_args.get("dbt_cmd_flags"), "--defer") or _has_cli_flag(
+        task_args.get("dbt_cmd_global_flags"), "--defer"
+    ):
+        return True
+    env = task_args.get("env")
+    if isinstance(env, dict):
+        return str(env.get("DBT_DEFER", "")).strip().lower() in ("1", "true", "yes")
+    return False
+
+
 def _split_exclude(value: list[str] | str | None) -> list[str]:
     """Normalize an ``exclude`` value (space-separated str, list, or None) to a list of items."""
     if isinstance(value, str):
@@ -179,6 +207,8 @@ def forward_render_exclude_to_test(task_args: dict[str, Any], render_config: Ren
     render_items = _split_exclude(render_config.exclude)
     merged = existing_items + [item for item in render_items if item not in existing_items]
     task_args["exclude"] = _convert_list_to_str(merged)
+    if render_config.state_path is not None and has_state_selector(render_config.exclude):
+        _add_state_flag_if_missing(task_args, render_config.state_path)
 
 
 def _honor_on_warning_callback(task_args: dict[str, Any], on_warning_callback: Callable[..., Any] | None) -> None:
@@ -289,6 +319,7 @@ def create_test_task_metadata(
         task_args["select"] = _convert_list_to_str(render_config.select)
         task_args["selector"] = render_config.selector
         task_args["exclude"] = _convert_list_to_str(render_config.exclude)
+        _add_state_flag_if_missing(task_args, render_config.state_path)
 
     if node:
         exclude_detached_tests_if_needed(node, task_args, detached_from_parent)
@@ -944,6 +975,7 @@ def _add_watcher_producer_task(
         producer_task_args["select"] = _convert_list_to_str(render_config.select)
         producer_task_args["selector"] = render_config.selector
         producer_task_args["exclude"] = _convert_list_to_str(render_config.exclude)
+        _add_state_flag_if_missing(producer_task_args, render_config.state_path)
 
         if render_config.test_behavior in [TestBehavior.NONE, TestBehavior.AFTER_ALL]:
             # Use --resource-type to exclude tests from the producer dbt build command.
@@ -1353,10 +1385,18 @@ def build_airflow_graph(
 
     virtualenv_dir = None
 
+    if render_config.state_path is not None and _has_defer_enabled(task_args):
+        task_args = task_args.copy()
+        _add_state_flag_if_missing(task_args, render_config.state_path)
+
     if execution_mode == ExecutionMode.AIRFLOW_ASYNC:
         # This property is only relevant for the setup task, not the other tasks:
         virtualenv_dir = task_args.pop("virtualenv_dir", None)
-    elif execution_mode in (ExecutionMode.WATCHER, ExecutionMode.WATCHER_KUBERNETES, ExecutionMode.WATCHER_GCP_GKE):
+    elif nodes and execution_mode in (
+        ExecutionMode.WATCHER,
+        ExecutionMode.WATCHER_KUBERNETES,
+        ExecutionMode.WATCHER_GCP_GKE,
+    ):
         _warn_about_profile_overrides_ignored_by_watcher_producer(nodes, execution_mode, render_config)
         setup_operator_args = getattr(execution_config, "setup_operator_args", None) or {}
         # We are intentionally creating the producer task ahead of the consumer tasks

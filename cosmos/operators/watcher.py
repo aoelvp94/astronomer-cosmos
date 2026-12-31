@@ -394,7 +394,18 @@ class DbtProducerWatcherOperator(DbtBuildMixin, DbtLocalBaseOperator):
             self.base_cmd = ["source", "freshness"]
             self.indirect_selection = None  # ``dbt source freshness`` does not support --indirect-selection
             self.full_refresh = False
-            self.dbt_cmd_flags = []  # clear build-specific flags (e.g. --resource-type)
+            preserved_flags: list[str] = []
+            idx = 0
+            while idx < len(original_dbt_cmd_flags):
+                flag = str(original_dbt_cmd_flags[idx])
+                if flag == "--state" and idx + 1 < len(original_dbt_cmd_flags):
+                    preserved_flags.extend([flag, str(original_dbt_cmd_flags[idx + 1])])
+                    idx += 2
+                    continue
+                if flag.startswith("--state="):
+                    preserved_flags.append(flag)
+                idx += 1
+            self.dbt_cmd_flags = preserved_flags  # clear build-specific flags (e.g. --resource-type)
             full_cmd, env = self.build_cmd(context=context, cmd_flags=self.add_cmd_flags())
             context["_check_source_freshness"] = True  # type: ignore[typeddict-unknown-key]
             self.run_command(cmd=full_cmd, env=env, context=context)

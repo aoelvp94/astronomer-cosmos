@@ -656,3 +656,11 @@ def test_ai_config_accepts_the_limits_the_user_chooses():
 
     assert (ai_config.max_requests, ai_config.max_failed_nodes, ai_config.max_artifact_mb) == (1, 20, 500)
     assert (ai_config.max_message_chars, ai_config.max_sql_chars, ai_config.max_output_chars) == (100_000, 1, 2)
+
+
+def test_render_config_state_path():
+    assert RenderConfig().state_path is None
+    rc_str = RenderConfig(state_path="/tmp/dbt_state")
+    assert rc_str.state_path == Path("/tmp/dbt_state")
+    rc_path = RenderConfig(state_path=Path("/tmp/dbt_state"))
+    assert rc_path.state_path == Path("/tmp/dbt_state")

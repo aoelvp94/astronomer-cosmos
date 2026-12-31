@@ -280,3 +280,38 @@ Cosmos distinguishes between two types of errors when parsing YAML selectors:
   This allows the manifest to be loaded successfully even if some selectors have definition errors, enabling you to work with valid selectors while debugging invalid ones.
 
 If a selector has multiple definition errors, they will all be reported together in a formatted error message when accessing the selector.
+
+
+State-based selection (``--state``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``LoadMode.DBT_LS``, you can pass ``RenderConfig.state_path`` pointing to a directory of previous dbt artifacts
+(such as ``manifest.json``, ``run_results.json``, or ``sources.json``) to use dbt's state-based selectors
+(``state:``, ``result:``, ``source_status:``):
+
+.. code-block:: python
+
+    from pathlib import Path
+    from cosmos import DbtDag, LoadMode, ProjectConfig, RenderConfig
+
+    slim_ci_dag = DbtDag(
+        project_config=ProjectConfig(dbt_project_path=Path("/path/to/dbt_project")),
+        profile_config=profile_config,
+        render_config=RenderConfig(
+            load_method=LoadMode.DBT_LS,
+            select=["state:modified+"],
+            state_path=Path("/path/to/prod/target"),
+        ),
+    )
+
+Cosmos passes ``--state <state_path>`` to the parse-time ``dbt ls`` command and includes the state directory contents
+in the ``dbt ls`` cache key so updating the state artifacts invalidates the cache. When no nodes match, an empty DAG
+or task group is rendered.
+
+At execution time, Cosmos forwards ``--state <state_path>`` automatically where needed—``ExecutionMode.WATCHER``
+producer tasks, ``TestBehavior.AFTER_ALL`` test tasks, test tasks with state-based ``exclude`` rules, and per-model
+tasks when ``--defer`` (or ``DBT_DEFER=true``) is set—without duplicating a ``--state`` flag already provided via
+``operator_args``.
+
+State-based selection is not supported with ``LoadMode.DBT_MANIFEST`` or ``LoadMode.CUSTOM``, which raise a
+``CosmosValueError``.

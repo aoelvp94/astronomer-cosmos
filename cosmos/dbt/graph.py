@@ -7,9 +7,11 @@ import itertools
 import json
 import os
 import platform
+import re
 import tempfile
 import warnings
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -69,8 +71,10 @@ from cosmos.dbt.project import (
     remove_dags_folder_from_pythonpath,
 )
 from cosmos.dbt.selector import YamlSelectors, get_nodes_from_subset, select_node_ids, select_nodes
+from cosmos.exceptions import CosmosValueError
 from cosmos.fs import _calculate_file_checksum
 from cosmos.log import get_logger
+from cosmos.versioning import _create_folder_version_hash
 
 logger = get_logger(__name__)
 
@@ -113,6 +117,14 @@ def _relative_dirs(paths: list[Path], project_path: Path | None) -> list[str] | 
             # p falls outside project_path (e.g. an absolute models_relative_paths entry).
             result.append(p.stem)
     return result
+
+
+_STATE_SELECTOR_PATTERN = re.compile(r"(?:^|[\s,+@])(?:\d*\+)?(?:state|result|source_status):")
+
+
+def has_state_selector(selectors: Sequence[str]) -> bool:
+    """Return True if any selector uses a dbt state-dependent method (``state:``, ``result:``, ``source_status:``)."""
+    return any(bool(_STATE_SELECTOR_PATTERN.search(sel)) for sel in selectors if sel)
 
 
 class CosmosLoadDbtException(Exception):
@@ -628,6 +640,9 @@ class DbtGraph:
         if self.render_config.selector:
             ls_args.extend(["--selector", self.render_config.selector])
 
+        if self.render_config.state_path:
+            ls_args.extend(["--state", str(Path(self.render_config.state_path).absolute())])
+
         if not self.project.partial_parse:
             ls_args.append("--no-partial-parse")
 
@@ -657,6 +672,10 @@ class DbtGraph:
         if env_vars:
             envvars_str = json.dumps(env_vars, sort_keys=True)
             cache_args.append(envvars_str)
+        if self.render_config.state_path is not None:
+            state_dir = Path(self.render_config.state_path).absolute()
+            if state_dir.is_dir():
+                cache_args.extend(["--state-hash", _create_folder_version_hash(state_dir, excluded_dirs=())])
         if self.render_config.airflow_vars_to_purge_dbt_ls_cache:
             for var_name in self.render_config.airflow_vars_to_purge_dbt_ls_cache:
                 airflow_vars = [var_name, Variable.get(var_name, "")]
@@ -1042,6 +1061,12 @@ class DbtGraph:
             if self.project.copy_dbt_packages:
                 copy_dbt_packages(source_dir_path, dest_dir_path)
 
+    def _validate_state_dir(self) -> None:
+        if self.render_config.state_path is not None:
+            state_dir = Path(self.render_config.state_path).absolute()
+            if not state_dir.is_dir():
+                raise CosmosLoadDbtException(f"Unable to load dbt state from `{state_dir}`: directory does not exist.")
+
     def load_via_dbt_ls_without_cache(self) -> None:
         """
         This is the most accurate way of loading `dbt` projects and filtering them out, since it uses the `dbt` command
@@ -1060,6 +1085,8 @@ class DbtGraph:
         project_path = self.project_path
         if not self.profile_config:
             raise CosmosLoadDbtException("Unable to load project via dbt ls without a profile config.")
+
+        self._validate_state_dir()
 
         with tempfile.TemporaryDirectory() as tmpdir:
             logger.debug("Content of the dbt project dir %s: `%s`", project_path, os.listdir(project_path))
@@ -1146,6 +1173,15 @@ class DbtGraph:
         self.nodes = nodes
         self.filtered_nodes = nodes
 
+    def _validate_state_unsupported(self, load_mode: LoadMode) -> None:
+        if self.render_config.state_path is not None or has_state_selector(
+            [*self.render_config.select, *self.render_config.exclude]
+        ):
+            raise CosmosValueError(
+                "dbt state selection (`RenderConfig.state_path` and `state:` / `result:` / `source_status:` selectors) "
+                f"is not supported with `LoadMode.{load_mode.name}`. Use `LoadMode.DBT_LS` instead."
+            )
+
     def load_via_custom_parser(self) -> None:
         """
         This is the least accurate way of loading `dbt` projects and filtering them out, since it uses custom Cosmos
@@ -1159,6 +1195,7 @@ class DbtGraph:
         * self.filtered_nodes
         """
         self.load_method = LoadMode.CUSTOM
+        self._validate_state_unsupported(LoadMode.CUSTOM)
         warnings.warn(
             "Using `load_method` = `LoadMode.CUSTOM` is deprecated in current version and will"
             " be removed in Cosmos 2.0",
@@ -1489,6 +1526,7 @@ class DbtGraph:
         * self.filtered_nodes
         """
         self.load_method = LoadMode.DBT_MANIFEST
+        self._validate_state_unsupported(LoadMode.DBT_MANIFEST)
         logger.info("Trying to parse the dbt project `%s` using a dbt manifest...", self.project.project_name)
 
         if not self.project.is_manifest_available():
