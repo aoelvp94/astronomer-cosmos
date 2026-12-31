@@ -288,20 +288,10 @@ State-based selection (``--state``)
 With ``LoadMode.DBT_LS``, you can pass ``RenderConfig.state_path`` pointing to a directory of previous dbt artifacts
 (such as ``manifest.json`` or ``run_results.json``) to use dbt's state-based selectors ``state:`` and ``result:``:
 
-.. code-block:: python
-
-    from pathlib import Path
-    from cosmos import DbtDag, LoadMode, ProjectConfig, RenderConfig
-
-    slim_ci_dag = DbtDag(
-        project_config=ProjectConfig(dbt_project_path=Path("/path/to/dbt_project")),
-        profile_config=profile_config,
-        render_config=RenderConfig(
-            load_method=LoadMode.DBT_LS,
-            select=["state:modified+"],
-            state_path=Path("/path/to/prod/target"),
-        ),
-    )
+.. literalinclude:: ../../../dev/dags/example_state_selection.py
+    :language: python
+    :start-after: [START state_selection_example]
+    :end-before: [END state_selection_example]
 
 Cosmos passes ``--state <state_path>`` to the parse-time ``dbt ls`` command and includes the ``manifest.json``,
 ``run_results.json``, and ``sources.json`` files of that directory in the ``dbt ls`` cache key, so updating any of them

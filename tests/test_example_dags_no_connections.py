@@ -21,6 +21,8 @@ IGNORED_DAG_FILES = [
     "jaffle_shop_watcher_kubernetes.py",
     "cosmos_manifest_selectors_example.py",
     "cross_project_dbt_ls_dag.py",
+    # Needs the artifacts of a previous dbt run to be parsed; test_example_state_selection.py runs it.
+    "example_state_selection.py",
 ]
 
 

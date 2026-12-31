@@ -31,6 +31,8 @@ IGNORED_DAG_FILES = [
     "jaffle_shop_watcher_kubernetes.py",
     "example_databricks_metric_view.py",
     "example_snowflake_semantic_view.py",
+    # Needs the artifacts of a previous dbt run to be parsed; test_example_state_selection.py runs it.
+    "example_state_selection.py",
 ]
 
 # cross_project_manifest_dag.py, cross_project_dbt_ls_dag.py, and
