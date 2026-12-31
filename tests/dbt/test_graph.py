@@ -4075,6 +4075,23 @@ def test_configure_remote_cache_dir_local_filesystem_without_conn_id(location, t
 
 
 @patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+@patch("cosmos.cache.settings_remote_cache_dir", new="fs_cache")
+def test_relative_local_cache_dir_is_absolute_and_can_be_cleaned_up(tmp_path, monkeypatch):
+    from cosmos.cache import _configure_remote_cache_dir, delete_unused_dbt_remote_cache_files
+
+    monkeypatch.chdir(tmp_path)
+    cache_file = tmp_path / "fs_cache" / "cosmos_cache__some_dag" / "dbt_ls_cache.json"
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_text(json.dumps({"dag_id": "some_dag"}))
+    session = MagicMock()
+    session.query.return_value.filter.return_value.order_by.return_value.first.return_value = None
+
+    assert _configure_remote_cache_dir() == tmp_path / "fs_cache"
+    assert delete_unused_dbt_remote_cache_files(session=session) == 0
+    assert cache_file.exists()
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
 @patch("cosmos.cache.settings_remote_cache_dir", new="s3://some-bucket/cache")
 def test_configure_remote_cache_dir_s3_without_conn_id_uses_default_connection():
     from cosmos.cache import _configure_remote_cache_dir

@@ -76,7 +76,7 @@ def _local_cache_dir_path(cache_dir_str: str) -> Path | None:
             return None
         return Path(unquote(parsed.path))
     if "://" not in cache_dir_str:
-        return Path(cache_dir_str).expanduser()
+        return Path(cache_dir_str).expanduser().absolute()
     return None
 
 
