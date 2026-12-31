@@ -302,6 +302,20 @@ def override_configuration(
             operator_args["install_deps"] = project_config.install_dbt_deps
         if "copy_dbt_packages" not in operator_args:
             operator_args["copy_dbt_packages"] = project_config.copy_dbt_packages
+    elif (
+        execution_config.execution_mode in _KUBERNETES_EXECUTION_MODES and execution_config.install_dbt_deps is not None
+    ):
+        # install_dbt_deps defaults to True, so Kubernetes modes only run dbt deps when it is enabled explicitly.
+        operator_args["install_deps"] = execution_config.install_dbt_deps
+
+
+_KUBERNETES_EXECUTION_MODES = (
+    ExecutionMode.KUBERNETES,
+    ExecutionMode.AWS_EKS,
+    ExecutionMode.GCP_GKE,
+    ExecutionMode.WATCHER_KUBERNETES,
+    ExecutionMode.WATCHER_GCP_GKE,
+)
 
 
 class DbtToAirflowConverter:

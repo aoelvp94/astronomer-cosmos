@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import inspect
 import re
+import shlex
 from collections.abc import Callable
 from os import PathLike
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import kubernetes.client as k8s
@@ -29,7 +31,7 @@ from cosmos import settings
 from cosmos.airflow._override import CosmosKubernetesPodManager
 from cosmos.airflow.compatibility import AirflowSkipException
 from cosmos.config import ProfileConfig
-from cosmos.constants import _PRODUCER_CMD_FLAGS_XCOM_KEY, PRODUCER_WATCHER_TASK_ID
+from cosmos.constants import _PRODUCER_CMD_FLAGS_XCOM_KEY, DBT_DEPENDENCIES_FILE_NAMES, PRODUCER_WATCHER_TASK_ID
 from cosmos.operators._watcher import safe_xcom_push
 from cosmos.operators._watcher.state import push_unfinished_dbt_events
 from cosmos.operators._watcher.xcom import (
@@ -61,7 +63,7 @@ except ImportError:
 
 from cosmos.dbt.parser.output import DBT_V2_SUMMARY_WARN_RE, extract_log_issues
 from cosmos.operators._watcher.base import store_dbt_resource_status_from_log
-from cosmos.operators.base import AbstractDbtBase
+from cosmos.operators.base import AbstractDbtBase, resolve_templated_bool
 
 try:
     from airflow.sdk.bases.operator import BaseOperator  # Airflow 3
@@ -76,6 +78,7 @@ class K8sOperatorProtocol(Protocol):
     cmds: list[str]
     arguments: list[str]
     project_dir: str
+    install_deps: bool | str
     log: Any
     callbacks: Any
 
@@ -97,6 +100,7 @@ def init_k8s_operator(
     initializes both explicitly (no ``super().__init__()`` to avoid MRO conflicts).
     """
     operator.profile_config = profile_config
+    operator.install_deps = kwargs.pop("install_deps", False)
 
     # In PR #1474, we refactored cosmos.operators.base.AbstractDbtBase to remove its inheritance from BaseOperator
     # and eliminated the super().__init__() call. This change was made to resolve conflicts in parent class
@@ -185,6 +189,55 @@ def build_kube_args(operator: DbtK8sOperator, context: Context, cmd_flags: list[
         # Preserve any user-supplied cmds (a custom entrypoint/wrapper) verbatim, or leave cmds
         # unset so the image ENTRYPOINT runs; pass the full dbt command (incl. executable) as arguments.
         operator.arguments = dbt_cmd
+
+    if resolve_templated_bool(operator.install_deps):
+        _prepend_dbt_deps(operator, dbt_cmd)
+
+
+def _deps_command(operator: DbtK8sOperator, dbt_cmd: list[str]) -> list[str]:
+    """Build the ``dbt deps`` command with the project, profile and vars flags of the dbt command."""
+    deps_cmd = [dbt_cmd[0], *operator.dbt_cmd_global_flags, "deps"]
+    if operator.project_dir:
+        deps_cmd.extend(["--project-dir", str(operator.project_dir)])
+    if operator.profile_config:
+        if operator.profile_config.profile_name:
+            deps_cmd.extend(["--profile", operator.profile_config.profile_name])
+        if operator.profile_config.target_name:
+            deps_cmd.extend(["--target", operator.profile_config.target_name])
+    if operator.vars:
+        deps_cmd.extend(operator._process_global_flag("--vars", operator.vars))
+    for index, token in enumerate(dbt_cmd):
+        if token == "--profiles-dir" and index + 1 < len(dbt_cmd):
+            deps_cmd.extend(["--profiles-dir", dbt_cmd[index + 1]])
+        elif token.startswith("--profiles-dir="):
+            deps_cmd.append(token)
+    if operator.no_version_check:
+        deps_cmd.append("--no-version-check")
+    return deps_cmd
+
+
+def _prepend_dbt_deps(operator: DbtK8sOperator, dbt_cmd: list[str]) -> None:
+    """Run ``dbt deps`` in the Pod before the dbt command, only if the project has a packages file.
+
+    The check runs inside the Pod because the project lives in the image or on a mounted volume.
+    A failed ``dbt deps`` stops the script, so the dbt command is not run and the task fails.
+    """
+    project_dir = str(operator.project_dir) if operator.project_dir else "."
+    packages_files = " || ".join(
+        f"[ -s {shlex.quote(str(Path(project_dir) / name))} ]" for name in sorted(DBT_DEPENDENCIES_FILE_NAMES)
+    )
+    deps_cmd = shlex.join(_deps_command(operator, dbt_cmd))
+    full_cmd = shlex.join([str(part) for part in [*(operator.cmds or []), *operator.arguments]])
+    script = f"if {packages_files}; then {deps_cmd} || exit $?; fi && exec {full_cmd}"
+
+    cmds = list(operator.cmds or [])
+    if cmds == [dbt_cmd[0]]:
+        operator.cmds = ["/bin/bash", "-c"]
+        operator.arguments = [script]
+    else:
+        # cmds unset keeps the image ENTRYPOINT, which receives bash as its arguments;
+        # a custom wrapper cmds is kept and receives them too.
+        operator.arguments = ["/bin/bash", "-c", script]
 
 
 def build_and_run_cmd(

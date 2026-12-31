@@ -2025,3 +2025,53 @@ def test_dag_with_ai_config_and_a_custom_output_type_serializes(mock_load_dbt_gr
     assert len(payload["dag"]["tasks"]) == len(dag.tasks)
     assert "ai_config" not in json.dumps(payload)
     assert "my_llm_conn" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    "execution_mode",
+    [
+        ExecutionMode.KUBERNETES,
+        ExecutionMode.AWS_EKS,
+        ExecutionMode.GCP_GKE,
+        ExecutionMode.WATCHER_KUBERNETES,
+        ExecutionMode.WATCHER_GCP_GKE,
+    ],
+)
+@pytest.mark.parametrize(
+    ("execution_install_dbt_deps", "operator_args", "expected"),
+    [
+        (None, {}, None),
+        (None, {"install_deps": True}, True),
+        (True, {}, True),
+        (False, {"install_deps": True}, False),
+    ],
+)
+@patch("cosmos.config.ProjectConfig.validate_project")
+@patch("cosmos.converter.validate_initial_user_config")
+@patch("cosmos.converter.DbtGraph")
+@patch("cosmos.converter.build_airflow_graph")
+def test_kubernetes_modes_install_dbt_deps_only_when_explicit(
+    mock_build_airflow_graph,
+    mock_dbt_graph,
+    mock_user_config,
+    mock_validate_project,
+    execution_mode,
+    execution_install_dbt_deps,
+    operator_args,
+    expected,
+):
+    """ProjectConfig.install_dbt_deps defaults to True, so Kubernetes modes must not inherit it."""
+    project_config = ProjectConfig(project_name="fake-project", dbt_project_path="/some/project/path")
+    execution_config = ExecutionConfig(execution_mode=execution_mode, install_dbt_deps=execution_install_dbt_deps)
+    with DAG("test-id", start_date=datetime(2022, 1, 1)) as dag:
+        DbtToAirflowConverter(
+            dag=dag,
+            nodes=nodes,
+            project_config=project_config,
+            profile_config=sample_profile_config,
+            execution_config=execution_config,
+            render_config=MagicMock(),
+            operator_args=dict(operator_args),
+        )
+    _, kwargs = mock_build_airflow_graph.call_args
+    assert kwargs["task_args"].get("install_deps", None) == expected

@@ -85,6 +85,37 @@ Behavior across versions
 - In Cosmos 1.15.0, Cosmos began setting ``cmds`` to ``["dbt"]`` unconditionally. Because setting the Pod ``cmds`` sets the container ``command`` field, this overrode the image ``ENTRYPOINT`` and also discarded any custom ``cmds`` value (`#2889 <https://github.com/astronomer/astronomer-cosmos/issues/2889>`__).
 - Cosmos 1.15.1 restores the earlier behavior: the image ``ENTRYPOINT`` is preserved by default, a custom ``cmds`` is honored as provided, and ``["dbt"]`` is used as the container command only when set explicitly.
 
+Install dbt packages
+~~~~~~~~~~~~~~~~~~~~
+
+Unlike the local execution modes, the Kubernetes execution modes do not run ``dbt deps`` by default, because ``ProjectConfig.install_dbt_deps`` defaults to ``True`` and existing DAGs expect the packages to be in the image. To install the packages in each Pod before the dbt command, set ``ExecutionConfig.install_dbt_deps=True`` (or the deprecated ``operator_args={"install_deps": True}``):
+
+.. code-block:: python
+
+    DbtTaskGroup(
+        project_config=ProjectConfig(dbt_project_path="/path/to/dbt/project"),
+        execution_config=ExecutionConfig(
+            execution_mode=ExecutionMode.KUBERNETES,
+            dbt_project_path="/usr/app/dbt/my_project",
+            install_dbt_deps=True,
+        ),
+        operator_args={
+            "image": "my-dbt-image:latest",
+            "get_logs": True,
+        },
+        profile_config=profile_config,
+    )
+
+Cosmos then runs the Pod with ``/bin/bash -c`` and a script that runs ``dbt deps`` before the dbt command:
+
+- ``dbt deps`` only runs if ``packages.yml`` or ``dependencies.yml`` exists and is not empty in the project directory inside the Pod, so projects without packages keep working.
+- ``dbt deps`` receives the same ``--project-dir``, ``--profile``, ``--target`` and ``--vars`` as the dbt command, plus ``--profiles-dir`` when it is passed through ``dbt_cmd_flags``.
+- If ``dbt deps`` fails, the dbt command is not run and the task fails.
+- When ``cmds`` is left unset, the image ``ENTRYPOINT`` is kept and receives ``/bin/bash -c <script>`` as arguments, so it must run its arguments. When ``cmds=["dbt"]``, Cosmos replaces it with ``/bin/bash -c``. A custom wrapper ``cmds`` is kept and receives ``/bin/bash -c <script>``, so it must run its arguments too.
+
+This applies to ``ExecutionMode.KUBERNETES``, ``AWS_EKS``, ``GCP_GKE``, ``WATCHER_KUBERNETES`` and ``WATCHER_GCP_GKE``, including deferrable mode. The project directory in the Pod must be writable, and the Pod needs network access to the package sources unless the packages are local.
+
+
 .. _kubernetes-dbt-oss:
 
 dbt OSS
@@ -252,7 +283,6 @@ The Kubernetes execution mode has the following limitations:
 
 - Does not emit OpenLineage events (there is an `open ticket #496 <https://github.com/astronomer/astronomer-cosmos/issues/496>`__ to address this)
 - Does not emit Airflow datasets, assets, and dataset aliases (there is an `open ticket #2329 <https://github.com/astronomer/astronomer-cosmos/issues/2329>`__ to address this)
-- Does not handle installing dbt deps for users (there is an `open ticket #679 <https://github.com/astronomer/astronomer-cosmos/issues/679>`__ to address this)
 - Does not support :ref:`ProfileMapping <use-profile-mapping>` (there is an `open ticket #749 <https://github.com/astronomer/astronomer-cosmos/issues/749>`__ to address this)
 - Does not support :ref:`callbacks` (there is an `open ticket #1575 <https://github.com/astronomer/astronomer-cosmos/issues/1575>`__ to address this)
 - Does not expose Compiled SQL as a :ref:`templated field <compiled-sql>`
