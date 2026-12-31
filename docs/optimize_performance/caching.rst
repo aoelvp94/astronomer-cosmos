@@ -77,7 +77,7 @@ Additionally, if any of the following DAG configurations are changed, we'll auto
 - ``RenderConfig.exclude``
 - ``RenderConfig.select``
 - ``RenderConfig.selector``
-- ``RenderConfig.state_path`` (and the contents of that directory)
+- ``RenderConfig.state_path`` (and the ``manifest.json``, ``run_results.json``, and ``sources.json`` files in that directory)
 - ``ProfileConfig.profile_name``
 - ``ProfileConfig.target_name``
 

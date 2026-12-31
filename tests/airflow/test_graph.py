@@ -22,6 +22,7 @@ except ImportError:
 
 from cosmos.airflow.compatibility import EMPTY_OPERATOR_CLASS_PATH
 from cosmos.airflow.graph import (
+    _add_dbt_setup_async_task,
     _add_teardown_task,
     _add_watcher_producer_task,
     _convert_list_to_str,
@@ -4029,3 +4030,29 @@ def test_after_all_test_task_receives_state_path(tmp_path):
     test_task = next(t for t in dag.tasks if t.task_id == "astro_shop_test")
     assert "--state" in test_task.dbt_cmd_flags
     assert test_task.dbt_cmd_flags[test_task.dbt_cmd_flags.index("--state") + 1] == str(state_dir.absolute())
+
+
+@pytest.mark.parametrize(
+    "user_flags,expected_state",
+    [
+        (None, "{state_dir}"),
+        (["--state", "/custom/state"], "/custom/state"),
+    ],
+)
+@patch("cosmos.airflow.graph.create_airflow_task")
+def test_setup_async_task_receives_state_path(mock_create_airflow_task, user_flags, expected_state, tmp_path):
+    task_args = {"dbt_cmd_flags": user_flags} if user_flags else {}
+
+    _add_dbt_setup_async_task(
+        DAG("test-setup-async-state", start_date=datetime(2022, 1, 1)),
+        ExecutionMode.AIRFLOW_ASYNC,
+        task_args,
+        {},
+        None,
+        render_config=RenderConfig(select=["state:modified+"], state_path=tmp_path),
+        async_py_requirements=["dbt-bigquery"],
+    )
+
+    setup_metadata = mock_create_airflow_task.call_args.args[0]
+    assert setup_metadata.arguments["select"] == "state:modified+"
+    assert setup_metadata.arguments["dbt_cmd_flags"] == ["--state", expected_state.format(state_dir=tmp_path)]

@@ -851,6 +851,7 @@ def _add_dbt_setup_async_task(
         task_args["selector"] = render_config.selector
         task_args["exclude"] = _convert_list_to_str(render_config.exclude)
         task_args["py_requirements"] = async_py_requirements
+        _add_state_flag_if_missing(task_args, render_config.state_path)
 
     setup_task_metadata = TaskMetadata(
         id=DBT_SETUP_ASYNC_TASK_ID,

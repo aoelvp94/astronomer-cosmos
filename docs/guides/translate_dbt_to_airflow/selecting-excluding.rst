@@ -304,14 +304,21 @@ With ``LoadMode.DBT_LS``, you can pass ``RenderConfig.state_path`` pointing to a
         ),
     )
 
-Cosmos passes ``--state <state_path>`` to the parse-time ``dbt ls`` command and includes the state directory contents
-in the ``dbt ls`` cache key so updating the state artifacts invalidates the cache. When no nodes match, an empty DAG
+Cosmos passes ``--state <state_path>`` to the parse-time ``dbt ls`` command and includes the ``manifest.json``,
+``run_results.json``, and ``sources.json`` files of that directory in the ``dbt ls`` cache key, so updating any of them
+invalidates the cache. Other files in the directory are ignored. When no nodes match, an empty DAG
 or task group is rendered.
 
 At execution time, Cosmos forwards ``--state <state_path>`` automatically where needed—``ExecutionMode.WATCHER``
-producer tasks, ``TestBehavior.AFTER_ALL`` test tasks, test tasks with state-based ``exclude`` rules, and per-model
+producer tasks, the ``ExecutionMode.AIRFLOW_ASYNC`` setup task, ``TestBehavior.AFTER_ALL`` test tasks, test tasks with state-based ``exclude`` rules, and per-model
 tasks when ``--defer`` (or ``DBT_DEFER=true``) is set—without duplicating a ``--state`` flag already provided via
 ``operator_args``.
 
+.. note::
+    Cosmos forwards ``state_path`` as an absolute path and does not copy the directory. It must exist at the same path
+    where Airflow parses the DAG and where dbt runs. With the Kubernetes execution modes, that includes the pod: add
+    the artifacts to the image or mount them in a volume.
+
 State-based selection is not supported with ``LoadMode.DBT_MANIFEST`` or ``LoadMode.CUSTOM``, which raise a
-``CosmosValueError``.
+``CosmosValueError``. With ``LoadMode.DBT_LS_FILE``, ``state_path`` does not filter the nodes in the file and Cosmos logs
+a warning: create the file with ``--state`` instead.

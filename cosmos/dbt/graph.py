@@ -74,7 +74,6 @@ from cosmos.dbt.selector import YamlSelectors, get_nodes_from_subset, select_nod
 from cosmos.exceptions import CosmosValueError
 from cosmos.fs import _calculate_file_checksum
 from cosmos.log import get_logger
-from cosmos.versioning import _create_folder_version_hash
 
 logger = get_logger(__name__)
 
@@ -118,6 +117,9 @@ def _relative_dirs(paths: list[Path], project_path: Path | None) -> list[str] | 
             result.append(p.stem)
     return result
 
+
+# The only artifacts dbt reads from the ``--state`` directory to resolve state-based selectors.
+_STATE_ARTIFACTS = ("manifest.json", "run_results.json", "sources.json")
 
 _STATE_SELECTOR_PATTERN = re.compile(r"(?:^|[\s,+@])(?:\d*\+)?(?:state|result|source_status):")
 
@@ -675,7 +677,12 @@ class DbtGraph:
         if self.render_config.state_path is not None:
             state_dir = Path(self.render_config.state_path).absolute()
             if state_dir.is_dir():
-                cache_args.extend(["--state-hash", _create_folder_version_hash(state_dir, excluded_dirs=())])
+                checksums = {
+                    name: _calculate_file_checksum(state_dir / name)
+                    for name in _STATE_ARTIFACTS
+                    if (state_dir / name).is_file()
+                }
+                cache_args.extend(["--state-hash", json.dumps(checksums)])
         if self.render_config.airflow_vars_to_purge_dbt_ls_cache:
             for var_name in self.render_config.airflow_vars_to_purge_dbt_ls_cache:
                 airflow_vars = [var_name, Variable.get(var_name, "")]
@@ -1166,6 +1173,11 @@ class DbtGraph:
         project_path = self.render_config.project_path
         if not project_path:
             raise CosmosLoadDbtException("Unable to load dbt ls file without RenderConfig.project_path")
+        if self.render_config.state_path is not None:
+            logger.warning(
+                "`RenderConfig.state_path` does not filter the nodes loaded with `LoadMode.DBT_LS_FILE`. "
+                "Create the dbt ls file with `--state`, or use `LoadMode.DBT_LS`."
+            )
         with open(self.render_config.dbt_ls_path) as fp:  # type: ignore[arg-type]
             dbt_ls_output = fp.read()
             nodes = parse_dbt_ls_output(project_path=project_path, ls_stdout=dbt_ls_output)

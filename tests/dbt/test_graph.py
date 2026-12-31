@@ -4160,3 +4160,47 @@ def test_state_selection_rejected_in_manifest_and_custom_modes(load_mode, render
 
     with pytest.raises(CosmosValueError, match=f"LoadMode.{load_mode.name}"):
         graph.load(method=load_mode)
+
+
+@pytest.mark.parametrize(
+    "filename,changes_key",
+    [
+        ("manifest.json", True),
+        ("run_results.json", True),
+        ("sources.json", True),
+        ("dbt.log", False),
+        ("compiled/model.sql", False),
+    ],
+)
+def test_dbt_ls_cache_key_only_depends_on_state_artifacts(filename, changes_key, tmp_path):
+    def get_cache_key_args():
+        return DbtGraph(
+            project=ProjectConfig(dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop"),
+            render_config=RenderConfig(state_path=tmp_path),
+        ).dbt_ls_cache_key_args
+
+    key_before = get_cache_key_args()
+
+    state_file = tmp_path / filename
+    state_file.parent.mkdir(exist_ok=True)
+    state_file.write_text("{}")
+
+    assert (get_cache_key_args() != key_before) is changes_key
+
+
+@pytest.mark.parametrize("use_state_path", [True, False])
+def test_load_via_dbt_ls_file_warns_that_state_path_is_not_used(use_state_path, tmp_path, caplog):
+    dbt_ls_file = tmp_path / "dbt_ls.txt"
+    dbt_ls_file.write_text("")
+    graph = DbtGraph(
+        project=ProjectConfig(dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop"),
+        render_config=RenderConfig(
+            dbt_project_path=DBT_PROJECTS_ROOT_DIR / "jaffle_shop",
+            dbt_ls_path=dbt_ls_file,
+            state_path=tmp_path if use_state_path else None,
+        ),
+    )
+
+    graph.load_via_dbt_ls_file()
+
+    assert ("`RenderConfig.state_path` does not filter" in caplog.text) is use_state_path
