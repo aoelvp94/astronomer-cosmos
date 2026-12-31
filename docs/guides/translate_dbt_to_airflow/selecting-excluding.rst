@@ -286,8 +286,7 @@ State-based selection (``--state``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 With ``LoadMode.DBT_LS``, you can pass ``RenderConfig.state_path`` pointing to a directory of previous dbt artifacts
-(such as ``manifest.json``, ``run_results.json``, or ``sources.json``) to use dbt's state-based selectors
-(``state:``, ``result:``, ``source_status:``):
+(such as ``manifest.json`` or ``run_results.json``) to use dbt's state-based selectors ``state:`` and ``result:``:
 
 .. code-block:: python
 
@@ -306,8 +305,7 @@ With ``LoadMode.DBT_LS``, you can pass ``RenderConfig.state_path`` pointing to a
 
 Cosmos passes ``--state <state_path>`` to the parse-time ``dbt ls`` command and includes the ``manifest.json``,
 ``run_results.json``, and ``sources.json`` files of that directory in the ``dbt ls`` cache key, so updating any of them
-invalidates the cache. Other files in the directory are ignored. When no nodes match, an empty DAG
-or task group is rendered.
+invalidates the cache. Other files in the directory are ignored. When no nodes match, no model tasks are rendered.
 
 At execution time, Cosmos forwards ``--state <state_path>`` automatically where needed—``ExecutionMode.WATCHER``
 producer tasks, the ``ExecutionMode.AIRFLOW_ASYNC`` setup task, ``TestBehavior.AFTER_ALL`` test tasks, test tasks with state-based ``exclude`` rules, and per-model
@@ -318,6 +316,9 @@ tasks when ``--defer`` (or ``DBT_DEFER=true``) is set—without duplicating a ``
     Cosmos forwards ``state_path`` as an absolute path and does not copy the directory. It must exist at the same path
     where Airflow parses the DAG and where dbt runs. With the Kubernetes execution modes, that includes the pod: add
     the artifacts to the image or mount them in a volume.
+
+The ``source_status:`` selector is not supported. dbt compares the ``sources.json`` in the state directory with a current
+one in the target directory, and Cosmos runs ``dbt ls`` with a temporary target directory that does not have it.
 
 State-based selection is not supported with ``LoadMode.DBT_MANIFEST`` or ``LoadMode.CUSTOM``, which raise a
 ``CosmosValueError``. With ``LoadMode.DBT_LS_FILE``, ``state_path`` does not filter the nodes in the file and Cosmos logs

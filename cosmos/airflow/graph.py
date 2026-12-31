@@ -1393,11 +1393,7 @@ def build_airflow_graph(
     if execution_mode == ExecutionMode.AIRFLOW_ASYNC:
         # This property is only relevant for the setup task, not the other tasks:
         virtualenv_dir = task_args.pop("virtualenv_dir", None)
-    elif nodes and execution_mode in (
-        ExecutionMode.WATCHER,
-        ExecutionMode.WATCHER_KUBERNETES,
-        ExecutionMode.WATCHER_GCP_GKE,
-    ):
+    elif execution_mode in (ExecutionMode.WATCHER, ExecutionMode.WATCHER_KUBERNETES, ExecutionMode.WATCHER_GCP_GKE):
         _warn_about_profile_overrides_ignored_by_watcher_producer(nodes, execution_mode, render_config)
         setup_operator_args = getattr(execution_config, "setup_operator_args", None) or {}
         # We are intentionally creating the producer task ahead of the consumer tasks

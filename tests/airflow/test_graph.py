@@ -3923,33 +3923,36 @@ def test_watcher_producer_does_not_duplicate_user_state_flag(tmp_path, extra_arg
     assert str(state_dir.absolute()) not in all_flags
 
 
-def test_build_airflow_graph_watcher_with_empty_nodes_skips_producer(tmp_path):
-    state_dir = tmp_path / "prod_target"
-    state_dir.mkdir()
-    with DAG("test-empty-watcher", start_date=datetime(2022, 1, 1)) as dag:
-        task_args = {
-            "project_dir": SAMPLE_PROJ_PATH,
-            "conn_id": "fake_conn",
-            "profile_config": ProfileConfig(
-                profile_name="default",
-                target_name="default",
-                profile_mapping=PostgresUserPasswordProfileMapping(
-                    conn_id="fake_conn",
-                    profile_args={"schema": "public"},
+def test_empty_watcher_task_group_keeps_order_of_surrounding_tasks(tmp_path):
+    """Airflow drops the dependencies chained through an empty TaskGroup, so the producer must always be rendered."""
+    with DAG("test-empty-watcher", start_date=datetime(2022, 1, 1)):
+        before = EmptyOperator(task_id="before")
+        after = EmptyOperator(task_id="after")
+        with TaskGroup("dbt") as task_group:
+            pass
+        build_airflow_graph(
+            nodes={},
+            dag=before.dag,
+            task_group=task_group,
+            execution_mode=ExecutionMode.WATCHER,
+            test_indirect_selection=TestIndirectSelection.EAGER,
+            task_args={
+                "project_dir": SAMPLE_PROJ_PATH,
+                "profile_config": ProfileConfig(
+                    profile_name="default",
+                    target_name="default",
+                    profile_mapping=PostgresUserPasswordProfileMapping(
+                        conn_id="fake_conn",
+                        profile_args={"schema": "public"},
+                    ),
                 ),
-            ),
-        }
-    tasks_map = build_airflow_graph(
-        nodes={},
-        dag=dag,
-        execution_mode=ExecutionMode.WATCHER,
-        test_indirect_selection=TestIndirectSelection.EAGER,
-        task_args=task_args,
-        render_config=RenderConfig(select=["state:modified+"], state_path=state_dir),
-        dbt_project_name="astro_shop",
-    )
-    assert tasks_map == {}
-    assert dag.tasks == []
+            },
+            render_config=RenderConfig(select=["state:modified+"], state_path=tmp_path),
+            dbt_project_name="astro_shop",
+        )
+        before >> task_group >> after
+
+    assert "before" in after.get_flat_relative_ids(upstream=True)
 
 
 @pytest.mark.parametrize(

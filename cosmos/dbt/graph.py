@@ -1191,7 +1191,8 @@ class DbtGraph:
         ):
             raise CosmosValueError(
                 "dbt state selection (`RenderConfig.state_path` and `state:` / `result:` / `source_status:` selectors) "
-                f"is not supported with `LoadMode.{load_mode.name}`. Use `LoadMode.DBT_LS` instead."
+                f"is not supported with `LoadMode.{load_mode.name}`. Use `LoadMode.DBT_LS` instead, which supports "
+                "`state:` and `result:`."
             )
 
     def load_via_custom_parser(self) -> None:
