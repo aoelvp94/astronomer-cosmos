@@ -4039,3 +4039,156 @@ def test_copy_or_create_symbolic_links_resolves_packages_path_with_env_vars(copy
     assert not (tmp_dir / "dbt_packages_RB").is_symlink()
     assert (tmp_dir / "dbt_packages_RB").is_dir() is copy_dbt_packages
     assert (tmp_dir / "models").is_symlink()
+
+
+def _dbt_graph_with_cache_key(project_path: Path) -> DbtGraph:
+    project_config = MagicMock()
+    project_config.dbt_project_path = project_path
+    project_config.project_name = "jaffle_shop"
+    project_config.dbt_vars = {}
+    project_config.env_vars = {}
+    return DbtGraph(project=project_config, cache_identifier="fs_cache_dag")
+
+
+def _write_dbt_project(project_path: Path) -> None:
+    project_path.mkdir(parents=True, exist_ok=True)
+    (project_path / "dbt_project.yml").write_text("name: jaffle_shop\n")
+    (project_path / "models").mkdir(exist_ok=True)
+    (project_path / "models" / "a.sql").write_text("select 1")
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["file://{dir}", "{dir}", "file://{dir}/"],
+)
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+def test_configure_remote_cache_dir_local_filesystem_without_conn_id(location, tmp_path):
+    from cosmos.cache import _configure_remote_cache_dir
+
+    cache_dir = tmp_path / "fs_cache"
+    with patch("cosmos.cache.settings_remote_cache_dir", new=location.format(dir=cache_dir)):
+        configured = _configure_remote_cache_dir()
+
+    assert configured == cache_dir
+    assert isinstance(configured, Path)
+    assert cache_dir.is_dir()
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+@patch("cosmos.cache.settings_remote_cache_dir", new="s3://some-bucket/cache")
+def test_configure_remote_cache_dir_s3_without_conn_id_uses_default_connection():
+    from cosmos.cache import _configure_remote_cache_dir
+
+    with patch(object_storage_path) as mock_object_storage_path:
+        mock_object_storage_path.return_value.exists.return_value = True
+        configured = _configure_remote_cache_dir()
+
+    assert configured == mock_object_storage_path.return_value
+    assert not isinstance(configured, Path)
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+def test_configure_remote_cache_dir_unknown_scheme_without_conn_id_returns_none(tmp_path):
+    from cosmos.cache import _configure_remote_cache_dir
+
+    with patch("cosmos.cache.settings_remote_cache_dir", new="memory://cache"):
+        assert _configure_remote_cache_dir() is None
+
+
+@pytest.mark.parametrize("location", ["file://{dir}", "{dir}"])
+@patch("cosmos.cache.remote_cache_dir_conn_id", new="fs_default")
+def test_configure_remote_cache_dir_local_path_with_fs_default_uses_local_path(location, tmp_path):
+    from cosmos.cache import _configure_remote_cache_dir
+
+    cache_dir = tmp_path / "fs_cache"
+    with patch("cosmos.cache.settings_remote_cache_dir", new=location.format(dir=cache_dir)):
+        configured = _configure_remote_cache_dir()
+
+    assert configured == cache_dir
+    assert isinstance(configured, Path)
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+def test_configure_remote_cache_dir_unwritable_local_path_falls_back(tmp_path, caplog):
+    from cosmos.cache import _configure_remote_cache_dir
+
+    parent = tmp_path / "ro"
+    parent.mkdir()
+    parent.chmod(0o555)
+    try:
+        with patch("cosmos.cache.settings_remote_cache_dir", new=str(parent / "cache")):
+            with caplog.at_level(logging.WARNING):
+                assert _configure_remote_cache_dir() is None
+    finally:
+        parent.chmod(0o755)
+    assert "Falling back to the Airflow Variable cache" in caplog.text
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+def test_dbt_ls_cache_local_filesystem_roundtrip_without_variable(tmp_path):
+    from cosmos.cache import _configure_remote_cache_dir
+
+    project_path = tmp_path / "project"
+    _write_dbt_project(project_path)
+    cache_dir = tmp_path / "fs_cache"
+    dbt_graph = _dbt_graph_with_cache_key(project_path)
+
+    with (
+        patch("cosmos.cache.settings_remote_cache_dir", new=f"file://{cache_dir}"),
+        patch("cosmos.dbt.graph.Variable") as mock_variable,
+    ):
+        mock_variable.get.side_effect = KeyError("missing")
+        assert isinstance(_configure_remote_cache_dir(), Path)
+        assert dbt_graph.get_dbt_ls_cache() == {}
+        dbt_graph.save_dbt_ls_cache('{"name": "a"}')
+        cached = dbt_graph.get_dbt_ls_cache()
+
+    assert cached["dbt_ls"] == '{"name": "a"}'
+    assert (cache_dir / dbt_graph.cache_key / "dbt_ls_cache.json").is_file()
+    assert list((cache_dir / dbt_graph.cache_key).glob(".*")) == []
+    mock_variable.set.assert_not_called()
+    mock_variable.get.assert_called_once()
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+def test_dbt_ls_cache_local_filesystem_write_failure_falls_back_to_variable(tmp_path):
+    project_path = tmp_path / "project"
+    _write_dbt_project(project_path)
+    cache_dir = tmp_path / "fs_cache"
+    cache_dir.mkdir()
+    dbt_graph = _dbt_graph_with_cache_key(project_path)
+    cache_dir.chmod(0o555)
+    try:
+        with (
+            patch("cosmos.cache.settings_remote_cache_dir", new=str(cache_dir)),
+            patch("cosmos.dbt.graph.Variable") as mock_variable,
+        ):
+            dbt_graph.save_dbt_ls_cache('{"name": "a"}')
+    finally:
+        cache_dir.chmod(0o755)
+
+    mock_variable.set.assert_called_once()
+    assert mock_variable.set.call_args.args[0] == dbt_graph.cache_key
+
+
+@patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
+def test_yaml_selectors_cache_local_filesystem_roundtrip(tmp_path):
+    project_path = tmp_path / "project"
+    _write_dbt_project(project_path)
+    cache_dir = tmp_path / "fs_cache"
+    dbt_graph = _dbt_graph_with_cache_key(project_path)
+    yaml_selectors = YamlSelectors(
+        {"staging_orders": {"name": "staging_orders", "definition": {"method": "tag", "value": "tag_a"}}},
+        {"select": ["tag:tag_a"], "exclude": None},
+    )
+
+    with (
+        patch("cosmos.cache.settings_remote_cache_dir", new=str(cache_dir)),
+        patch("cosmos.dbt.graph.Variable") as mock_variable,
+    ):
+        dbt_graph.save_yaml_selectors_cache(yaml_selectors)
+        cached = dbt_graph.get_yaml_selectors_cache()
+
+    assert cached["yaml_selectors"].raw == yaml_selectors.raw
+    assert (cache_dir / dbt_graph.cache_key / "yaml_selectors_cache.json").is_file()
+    mock_variable.set.assert_not_called()

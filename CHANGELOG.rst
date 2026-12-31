@@ -11,6 +11,7 @@ Breaking Changes
 
 Behaviour Changes
 
+* ``remote_cache_dir`` set to a ``file://`` URI or a plain local path, without ``remote_cache_dir_conn_id``, now stores the ``dbt ls`` and YAML selectors cache in that directory instead of silently falling back to Airflow Variables. **If you set** ``AIRFLOW__COSMOS__REMOTE_CACHE_DIR`` **to a local path without a connection ID, the cache moves from the Airflow Variable to that directory, and the Variable is only used if the directory cannot be written.** See #1644.
 * ``path:`` selectors now also match a test through any of its parents when Cosmos applies the selection itself (``LoadMode.DBT_MANIFEST`` and ``LoadMode.CUSTOM``), wherever the test is defined. **With** ``LoadMode.DBT_MANIFEST``, **an** ``exclude`` **such as** ``exclude=["path:models/marts/core,resource_type:test"]`` **that used to miss tests defined outside the folder now removes them, so test tasks can disappear and task ids can change in an existing DAG**, for example from ``customers.run`` and ``customers.test`` to a single ``customers_run``. Other combinations with ``path:``, such as ``path:<folder>,tag:<tag>``, can also match more tests. See #3295.
 
 Features
@@ -19,6 +20,8 @@ Features
 * Add the ``[cosmos] emit_assets`` Airflow setting (``AIRFLOW__COSMOS__EMIT_ASSETS``), the default for whether Cosmos operators emit Airflow Assets (Datasets in Airflow 2), so emission can be turned off across a whole deployment. Defaults to ``True``, so nothing changes unless it is set, by @vincentpwls in #3238
 
 Bug Fixes
+
+* Store the ``dbt ls`` and YAML selectors cache on the local filesystem when ``remote_cache_dir`` is a ``file://`` URI or a plain path. Previously, ``file://`` with ``remote_cache_dir_conn_id=fs_default`` failed DAG import because the cache key subdirectory was not created, and without a connection ID the setting was ignored and the cache went to Airflow Variables. Local cache files are written atomically, and an unwritable directory falls back to the Airflow Variable cache with a warning. See #1644
 
 * Under ``LoadMode.DBT_MANIFEST``, ``config.meta.<path>:<value>`` no longer matches a node whose meta value is a scalar before the end of the path, so ``config.meta.owner.team:a`` no longer matches a node with ``meta: {owner: a}``. As a result, ``select`` can drop such a node and ``exclude`` no longer removes it. dbt does not match it either, by @AHKSammich in #3293
 * ``path:`` selectors now select the tests of the models in the path, wherever the tests are defined, as ``dbt ls`` does. Previously, a test defined outside the path was only considered if it came from a file named ``schema.yml`` and had a single parent, and even then the test or its model could be dropped depending on the order of the nodes, by @AHKSammich in #3295

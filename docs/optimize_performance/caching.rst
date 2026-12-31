@@ -50,6 +50,33 @@ and trades that for portability across environments; in exchange, every DAG pars
 On busy deployments, this has been observed to add roughly 2 to 4 seconds of latency per parse. If parse time matters
 more than cross-environment portability for your workload, prefer the default Variable cache.
 
+**Storing the cache on the local filesystem**
+
+``remote_cache_dir`` can also point to a directory on the local filesystem, either as a ``file://`` URI or as a plain
+path. No connection ID is required:
+
+.. code-block:: bash
+
+    export AIRFLOW__COSMOS__REMOTE_CACHE_DIR=file:///usr/local/airflow/cosmos_cache
+    # or
+    export AIRFLOW__COSMOS__REMOTE_CACHE_DIR=/usr/local/airflow/cosmos_cache
+
+Setting ``remote_cache_dir_conn_id=fs_default`` together with a ``file://`` URI has the same effect. Cosmos creates the
+directory if it does not exist and stores one ``<cache key>/dbt_ls_cache.json`` file per ``DbtDag`` or ``DbtTaskGroup``.
+The YAML selectors cache is stored next to it as ``yaml_selectors_cache.json``. Files are written atomically, so a
+concurrent parse never reads a partially written cache. No Airflow Variable is written while the directory is usable.
+
+This is useful when the Airflow metadata database should not store the cache, for example in CI or when running
+``airflow dags test``, or when the processes that parse DAGs share a filesystem.
+
+If the directory cannot be created or written, Cosmos logs a warning and falls back to the Airflow Variable cache.
+
+.. note::
+    The local filesystem cache is only shared by processes that see the same directory. With the Kubernetes executor,
+    or on workers with ephemeral disks, each pod has its own filesystem, so a cache written by one pod is not visible
+    to another unless the directory is on a shared volume. Mount a persistent volume for the DAG processor and workers
+    if you want the cache to survive restarts. Otherwise, use the default Variable cache or a remote object store.
+
 Disabling this cache entirely (``AIRFLOW__COSMOS__ENABLE_CACHE_DBT_LS=0``) is also supported, but means ``dbt ls`` runs
 on every DAG parse cycle, which can significantly increase scheduler DAG processing time and task queueing time on
 deployments with many Cosmos DAGs.

@@ -42,6 +42,8 @@ from cosmos.cache import (
     _copy_cached_package_lockfile_to_project,
     _get_latest_cached_package_lockfile,
     is_cache_package_lockfile_enabled,
+    read_remote_cache_file,
+    write_remote_cache_file,
 )
 from cosmos.config import ExecutionConfig, ProfileConfig, ProjectConfig, RenderConfig
 from cosmos.constants import (
@@ -802,20 +804,14 @@ class DbtGraph:
             **self.airflow_metadata,
         }
         remote_cache_dir = _configure_remote_cache_dir()
-        if remote_cache_dir:
-            remote_cache_key_path = remote_cache_dir / self.cache_key / "dbt_ls_cache.json"
-            with remote_cache_key_path.open("w") as fp:
-                json.dump(cache_dict, fp)
-        else:
+        if not remote_cache_dir or not write_remote_cache_file(
+            remote_cache_dir, self.cache_key, "dbt_ls_cache.json", cache_dict
+        ):
             self._save_cache_to_variable(cache_dict, "dbt ls")
 
     def _get_dbt_ls_remote_cache(self, remote_cache_dir: Path | ObjectStoragePath) -> dict[str, str]:
         """Loads the remote cache for dbt ls."""
-        cache_dict: dict[str, str] = {}
-        remote_cache_key_path = remote_cache_dir / self.cache_key / "dbt_ls_cache.json"
-        if remote_cache_key_path.exists():
-            with remote_cache_key_path.open("r") as fp:
-                cache_dict = json.load(fp)
+        cache_dict: dict[str, str] = read_remote_cache_file(remote_cache_dir, self.cache_key, "dbt_ls_cache.json")
         return cache_dict
 
     def get_dbt_ls_cache(self) -> dict[str, str]:
@@ -841,11 +837,11 @@ class DbtGraph:
 
         try:
             remote_cache_dir = _configure_remote_cache_dir()
-            cache_dict = (
-                self._get_dbt_ls_remote_cache(remote_cache_dir)
-                if remote_cache_dir
-                else Variable.get(self.cache_key, deserialize_json=True)
-            )
+            if remote_cache_dir:
+                cache_dict = self._get_dbt_ls_remote_cache(remote_cache_dir)
+            if not remote_cache_dir or (not cache_dict and isinstance(remote_cache_dir, Path)):
+                cache_dict = Variable.get(self.cache_key, deserialize_json=True)
+
         except tuple(airflow_variable_exceptions):
             return cache_dict
         else:
@@ -1218,11 +1214,9 @@ class DbtGraph:
 
     def _get_yaml_selectors_remote_cache(self, remote_cache_dir: Path | ObjectStoragePath) -> dict[str, Any]:
         """Loads the remote cache for the yaml selectors."""
-        cache_dict: dict[str, Any] = {}
-        remote_cache_key_path = remote_cache_dir / self.cache_key / "yaml_selectors_cache.json"
-        if remote_cache_key_path.exists():
-            with remote_cache_key_path.open("r") as fp:
-                cache_dict = json.load(fp)
+        cache_dict: dict[str, Any] = read_remote_cache_file(
+            remote_cache_dir, self.cache_key, "yaml_selectors_cache.json"
+        )
         return cache_dict
 
     def get_yaml_selectors_cache(self) -> dict[str, Any]:
@@ -1248,11 +1242,11 @@ class DbtGraph:
 
         try:
             remote_cache_dir = _configure_remote_cache_dir()
-            cache_dict = (
-                self._get_yaml_selectors_remote_cache(remote_cache_dir)
-                if remote_cache_dir
-                else Variable.get(self.cache_key, deserialize_json=True)
-            )
+            if remote_cache_dir:
+                cache_dict = self._get_yaml_selectors_remote_cache(remote_cache_dir)
+            if not remote_cache_dir or (not cache_dict and isinstance(remote_cache_dir, Path)):
+                cache_dict = Variable.get(self.cache_key, deserialize_json=True)
+
         except tuple(airflow_variable_exceptions):
             return cache_dict
         else:
@@ -1308,11 +1302,9 @@ class DbtGraph:
             **self.airflow_metadata,
         }
         remote_cache_dir = _configure_remote_cache_dir()
-        if remote_cache_dir:
-            remote_cache_key_path = remote_cache_dir / self.cache_key / "yaml_selectors_cache.json"
-            with remote_cache_key_path.open("w") as fp:
-                json.dump(cache_dict, fp)
-        else:
+        if not remote_cache_dir or not write_remote_cache_file(
+            remote_cache_dir, self.cache_key, "yaml_selectors_cache.json", cache_dict
+        ):
             self._save_cache_to_variable(cache_dict, "YAML selectors")
 
     def parse_yaml_selectors(self, selector_definitions: dict[str, Any]) -> YamlSelectors:

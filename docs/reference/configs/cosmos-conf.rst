@@ -277,6 +277,9 @@ This page lists all available `Apache Airflow® <https://airflow.apache.org/>`_ 
     feature (e.g. ``s3://your_s3_bucket/cache_dir/``, ``gs://your_gs_bucket/cache_dir/``,
     ``abfs://your_azure_container/cache_dir``, etc.)
 
+    A local directory is also supported, as a ``file://`` URI or a plain path, without setting
+    ``remote_cache_dir_conn_id``. See :ref:`caching` for details and limitations.
+
     This is an experimental feature available since Cosmos 1.6 to gather user feedback and will be merged into the
     ``cache_dir`` setting in upcoming releases.
 
@@ -291,7 +294,7 @@ This page lists all available `Apache Airflow® <https://airflow.apache.org/>`_ 
 
 `remote_cache_dir_conn_id`_:
     The connection ID for the remote cache directory. If this is not set, the default Airflow connection ID identified
-    for the scheme will be used.
+    for the scheme will be used. For a ``file://`` URI or a plain path, leaving it unset uses the local filesystem.
 
     - Default: ``None``
     - Environment Variable: ``AIRFLOW__COSMOS__REMOTE_CACHE_DIR_CONN_ID``

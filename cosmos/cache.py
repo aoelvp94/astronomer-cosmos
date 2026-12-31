@@ -5,11 +5,14 @@ import errno
 import functools
 import hashlib
 import json
+import os
+import tempfile
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlparse
 
 import msgpack
 import yaml
@@ -65,6 +68,25 @@ VAR_KEY_CACHE_PREFIX = "cosmos_cache__"
 VAR_KEY_SEED_CHECKSUM_PREFIX = "cosmos_seed_checksum__"
 
 
+def _local_cache_dir_path(cache_dir_str: str) -> Path | None:
+    """Return the filesystem path for a ``file://`` URI or a plain path, or None for other schemes."""
+    parsed = urlparse(cache_dir_str)
+    if parsed.scheme == "file":
+        if parsed.netloc not in ("", "localhost"):
+            return None
+        return Path(unquote(parsed.path))
+    if "://" not in cache_dir_str:
+        return Path(cache_dir_str).expanduser()
+    return None
+
+
+def _local_filesystem_cache_dir(cache_dir_str: str, conn_id: str | None) -> Path | None:
+    """Return the local directory to use for the cache, if it is configured on the local filesystem."""
+    if conn_id is None or conn_id == "fs_default":
+        return _local_cache_dir_path(cache_dir_str)
+    return None
+
+
 def _configure_remote_cache_dir() -> Path | ObjectStoragePath | None:
     """Configure the remote cache dir if it is provided."""
     if not settings_remote_cache_dir:
@@ -78,8 +100,23 @@ def _configure_remote_cache_dir() -> Path | ObjectStoragePath | None:
     if not remote_cache_conn_id:
         cache_dir_schema = cache_dir_str.split("://")[0]
         remote_cache_conn_id = FILE_SCHEME_AIRFLOW_DEFAULT_CONN_ID_MAP.get(cache_dir_schema, None)
-    if remote_cache_conn_id is None:
+    local_cache_dir = _local_filesystem_cache_dir(cache_dir_str, remote_cache_conn_id)
+    if remote_cache_conn_id is None and local_cache_dir is None:
         return _configured_cache_dir
+    if local_cache_dir is not None:
+        try:
+            local_cache_dir.mkdir(parents=True, exist_ok=True)
+            if not os.access(local_cache_dir, os.W_OK | os.X_OK):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(local_cache_dir))
+        except OSError as exc:
+            logger.warning(
+                "Could not use the local Cosmos cache directory `%s`: %s. "
+                "Falling back to the Airflow Variable cache.",
+                local_cache_dir,
+                exc,
+            )
+            return None
+        return local_cache_dir
 
     try:
         from airflow.sdk import ObjectStoragePath
@@ -98,6 +135,63 @@ def _configure_remote_cache_dir() -> Path | ObjectStoragePath | None:
         # )
 
     return _configured_cache_dir
+
+
+def _is_local_filesystem(path: Path | ObjectStoragePath) -> bool:
+    return isinstance(path, Path) or getattr(path, "protocol", None) == "file"
+
+
+def read_remote_cache_file(remote_cache_dir: Path | ObjectStoragePath, cache_key: str, filename: str) -> dict[str, Any]:
+    """Read a cache file from the remote or local cache directory, returning {} when it is missing or unreadable."""
+    cache_path = remote_cache_dir / cache_key / filename
+    try:
+        if not cache_path.exists():
+            return {}
+        with cache_path.open("r") as fp:
+            cache_dict: dict[str, Any] = json.load(fp)
+    except OSError as exc:
+        if not isinstance(remote_cache_dir, Path):
+            raise
+        logger.warning("Could not read the Cosmos cache file `%s`: %s. Ignoring the cached value.", cache_path, exc)
+        return {}
+    return cache_dict
+
+
+def write_remote_cache_file(
+    remote_cache_dir: Path | ObjectStoragePath, cache_key: str, filename: str, cache_dict: dict[str, Any]
+) -> bool:
+    """Write a cache file to the remote or local cache directory.
+
+    Local files are written to a temporary file and renamed, so concurrent readers never see a partial file.
+    Returns False when a local directory cannot be written, so the caller can fall back to Airflow Variables.
+    """
+    cache_dir_path = remote_cache_dir / cache_key
+    cache_path = cache_dir_path / filename
+    if not _is_local_filesystem(remote_cache_dir):
+        with cache_path.open("w") as fp:
+            json.dump(cache_dict, fp)
+        return True
+
+    tmp_path: Path | None = None
+    try:
+        local_dir = Path(getattr(cache_dir_path, "path", str(cache_dir_path)))
+        local_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=local_dir, prefix=f".{filename}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w") as fp:
+            json.dump(cache_dict, fp)
+        tmp_path.replace(Path(getattr(cache_path, "path", str(cache_path))))
+    except OSError as exc:
+        logger.warning(
+            "Could not write the Cosmos cache file `%s`: %s. Falling back to the Airflow Variable cache.",
+            cache_path,
+            exc,
+        )
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+        return False
+    return True
 
 
 def _get_airflow_metadata(dag: DAG, task_group: TaskGroup | None) -> dict[str, str | None]:
