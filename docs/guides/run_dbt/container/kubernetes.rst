@@ -95,7 +95,8 @@ Unlike the local execution modes, the Kubernetes execution modes do not run ``db
 .. code-block:: python
 
     DbtTaskGroup(
-        project_config=ProjectConfig(dbt_project_path="/path/to/dbt/project"),
+        project_config=ProjectConfig(),
+        render_config=RenderConfig(dbt_project_path="/path/to/dbt/project"),
         execution_config=ExecutionConfig(
             execution_mode=ExecutionMode.KUBERNETES,
             dbt_project_path="/usr/app/dbt/my_project",
