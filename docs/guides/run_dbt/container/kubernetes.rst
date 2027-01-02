@@ -85,6 +85,8 @@ Behavior across versions
 - In Cosmos 1.15.0, Cosmos began setting ``cmds`` to ``["dbt"]`` unconditionally. Because setting the Pod ``cmds`` sets the container ``command`` field, this overrode the image ``ENTRYPOINT`` and also discarded any custom ``cmds`` value (`#2889 <https://github.com/astronomer/astronomer-cosmos/issues/2889>`__).
 - Cosmos 1.15.1 restores the earlier behavior: the image ``ENTRYPOINT`` is preserved by default, a custom ``cmds`` is honored as provided, and ``["dbt"]`` is used as the container command only when set explicitly.
 
+.. _kubernetes-install-dbt-packages:
+
 Install dbt packages
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -106,12 +108,12 @@ Unlike the local execution modes, the Kubernetes execution modes do not run ``db
         profile_config=profile_config,
     )
 
-Cosmos then runs the Pod with ``/bin/bash -c`` and a script that runs ``dbt deps`` before the dbt command:
+Cosmos then runs the Pod with ``/bin/sh -c`` and a script that runs ``dbt deps`` before the dbt command:
 
 - ``dbt deps`` only runs if ``packages.yml`` or ``dependencies.yml`` exists and is not empty in the project directory inside the Pod, so projects without packages keep working.
 - ``dbt deps`` receives the same ``--project-dir``, ``--profile``, ``--target`` and ``--vars`` as the dbt command, plus ``--profiles-dir`` when it is passed through ``dbt_cmd_flags``.
 - If ``dbt deps`` fails, the dbt command is not run and the task fails.
-- When ``cmds`` is left unset, the image ``ENTRYPOINT`` is kept and receives ``/bin/bash -c <script>`` as arguments, so it must run its arguments. When ``cmds=["dbt"]``, Cosmos replaces it with ``/bin/bash -c``. A custom wrapper ``cmds`` is kept and receives ``/bin/bash -c <script>``, so it must run its arguments too.
+- When ``cmds`` is left unset, the image ``ENTRYPOINT`` is kept and receives ``/bin/sh -c <script>`` as arguments, so it must run its arguments. When ``cmds=["dbt"]``, Cosmos replaces it with ``/bin/sh -c``. A custom wrapper ``cmds`` is kept and receives ``/bin/sh -c <script>``, so it must run its arguments too.
 
 This applies to ``ExecutionMode.KUBERNETES``, ``AWS_EKS``, ``GCP_GKE``, ``WATCHER_KUBERNETES`` and ``WATCHER_GCP_GKE``, including deferrable mode. The project directory in the Pod must be writable, and the Pod needs network access to the package sources unless the packages are local.
 

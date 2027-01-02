@@ -158,7 +158,8 @@ def _build_env_vars(
 def build_kube_args(operator: DbtK8sOperator, context: Context, cmd_flags: list[str] | None = None) -> None:
     """Build the dbt command, set env vars, and assign the dbt ``arguments`` on the operator.
 
-    ``cmds`` is preserved exactly as supplied by the user and never reassigned here. For the
+    ``cmds`` is preserved exactly as supplied by the user, except for ``["dbt"]`` when ``install_deps``
+    is enabled, which is replaced by a shell that runs ``dbt deps`` before the dbt command. For the
     full behavior (unset ``cmds`` vs. ``["dbt"]`` vs. a custom wrapper, and the ``dbt dbt ...``
     pitfall when the image ``ENTRYPOINT`` is itself ``dbt``), see the "Container command and
     image ENTRYPOINT" section of the Kubernetes execution mode guide:
@@ -232,12 +233,12 @@ def _prepend_dbt_deps(operator: DbtK8sOperator, dbt_cmd: list[str]) -> None:
 
     cmds = list(operator.cmds or [])
     if cmds == [dbt_cmd[0]]:
-        operator.cmds = ["/bin/bash", "-c"]
+        operator.cmds = ["/bin/sh", "-c"]
         operator.arguments = [script]
     else:
-        # cmds unset keeps the image ENTRYPOINT, which receives bash as its arguments;
+        # cmds unset keeps the image ENTRYPOINT, which receives the shell as its arguments;
         # a custom wrapper cmds is kept and receives them too.
-        operator.arguments = ["/bin/bash", "-c", script]
+        operator.arguments = ["/bin/sh", "-c", script]
 
 
 def build_and_run_cmd(
