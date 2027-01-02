@@ -4076,7 +4076,8 @@ def test_configure_remote_cache_dir_local_filesystem_without_conn_id(location, t
 
 @patch("cosmos.cache.remote_cache_dir_conn_id", new=None)
 @patch("cosmos.cache.settings_remote_cache_dir", new="fs_cache")
-def test_relative_local_cache_dir_is_absolute_and_can_be_cleaned_up(tmp_path, monkeypatch):
+@patch("cosmos.cache.DagRun")
+def test_relative_local_cache_dir_is_absolute_and_can_be_cleaned_up(mock_dag_run, tmp_path, monkeypatch):
     from cosmos.cache import _configure_remote_cache_dir, delete_unused_dbt_remote_cache_files
 
     monkeypatch.chdir(tmp_path)
